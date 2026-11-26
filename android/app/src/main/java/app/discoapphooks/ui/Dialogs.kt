@@ -48,7 +48,7 @@ fun AddTargetDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     val valid = remember(url) { uniffi.discohook_core.isWebhookUrl(url.trim()) }
     DDialog(
         "Ajouter un webhook", onDismiss, confirmText = "Ajouter", confirmEnabled = valid && !vm.busy, loading = vm.busy,
-        onConfirm = { error = null; vm.addTarget(url, onDismiss) { error = it } },
+        onConfirm = { error = null; vm.addTarget(url, { onDismiss() }) { error = it } },
     ) {
         Hint("Discord → Paramètres du salon → Intégrations → Webhooks → Copier l'URL du webhook.")
         DField(
@@ -97,7 +97,7 @@ fun EditTargetDialog(vm: AppViewModel, target: WebhookTarget, onDismiss: () -> U
                 )
             }
             Spacer(Modifier.width(12.dp))
-            DField(name, { name = it }, "Nom", maxLength = 80, trackFocus = false)
+            DField(name, { name = it }, "Nom", maxLength = 80)
         }
         // destination channel
         val g = guild

@@ -73,10 +73,6 @@ data class DColors(
     val danger: Color,
     val warning: Color,
     val positive: Color,
-    val chatBg: Color,
-    val chatBorder: Color,
-    val chatIcon: Color,
-    val chatPlaceholder: Color,
 )
 
 fun ThemeColors.toDColors(dark: Boolean, sat: Float = 1f): DColors {
@@ -116,10 +112,6 @@ fun ThemeColors.toDColors(dark: Boolean, sat: Float = 1f): DColors {
     danger = argb(statusDanger),
     warning = argb(statusWarning),
     positive = argb(statusPositive),
-    chatBg = argb(chatInputBg),
-    chatBorder = argb(chatInputBorder),
-    chatIcon = argb(chatInputIcon),
-    chatPlaceholder = argb(chatInputPlaceholder),
     )
 }
 

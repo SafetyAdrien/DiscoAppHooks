@@ -46,27 +46,6 @@ pub struct ThemeColors {
     pub status_danger: u32,
     pub status_warning: u32,
     pub status_positive: u32,
-    /// Chat input bar (values of Discord's own bar for dark themes)
-    #[serde(default)]
-    pub chat_input_bg: u32,
-    #[serde(default)]
-    pub chat_input_border: u32,
-    #[serde(default)]
-    pub chat_input_icon: u32,
-    #[serde(default)]
-    pub chat_input_placeholder: u32,
-}
-
-impl ThemeColors {
-    /// Fills tokens added after a custom theme was saved.
-    pub fn normalize(&mut self) {
-        if self.chat_input_bg == 0 && self.chat_input_border == 0 {
-            self.chat_input_bg = self.input_bg;
-            self.chat_input_border = self.border;
-            self.chat_input_icon = self.interactive_normal;
-            self.chat_input_placeholder = self.text_muted;
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record, serde::Serialize, serde::Deserialize)]
@@ -119,10 +98,6 @@ pub fn dark() -> ThemeColors {
         status_danger: 0xFFF04952,
         status_warning: 0xFFF0B232,
         status_positive: 0xFF2DC771,
-        chat_input_bg: 0xFF393A41,
-        chat_input_border: 0xFF3C3D44,
-        chat_input_icon: 0xFFC5C6CA,
-        chat_input_placeholder: 0xFFABACB2,
     }
 }
 
@@ -169,8 +144,6 @@ pub fn onyx() -> ThemeColors {
         embed_bg: 0xFF111113,
         embed_border: 0xFF26262B,
         spoiler_bg: 0xFF26262B,
-        chat_input_bg: 0xFF1A1A1E,
-        chat_input_border: 0xFF26262B,
         ..dark()
     }
 }
@@ -210,10 +183,6 @@ pub fn light() -> ThemeColors {
         status_danger: 0xFFD22D39,
         status_warning: 0xFFC77E00,
         status_positive: 0xFF00863A,
-        chat_input_bg: 0xFFEBEBED,
-        chat_input_border: 0xFFE1E1E4,
-        chat_input_icon: 0xFF4E4F57,
-        chat_input_placeholder: 0xFF6D6F78,
     }
 }
 

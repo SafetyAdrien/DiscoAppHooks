@@ -179,9 +179,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadGuild()
     }
 
-    fun addTarget(url: String, onDone: () -> Unit, onError: (String) -> Unit) = io({ t: WebhookTarget ->
-        refreshTargets(); toast("Webhook « ${t.name} » ajouté"); onDone()
+    fun addTarget(url: String, onDone: (WebhookTarget) -> Unit, onError: (String) -> Unit) = io({ t: WebhookTarget ->
+        refreshTargets(); onDone(t)
     }, onError) { engine.addTarget(url.trim()) }
+
+    /**
+     * Re-reads every webhook's name / avatar / channel from Discord, so a
+     * profile changed on Discord shows up here too. Silent: failures (no
+     * network, deleted webhook) keep the stored profile.
+     */
+    private fun refreshAllTargets() {
+        val keys = targets.map { it.key }
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { keys.forEach { k -> runCatching { engine.refreshTarget(k) } } }
+            refreshTargets()
+        }
+    }
 
     fun refreshTarget(key: String) = io({ _: WebhookTarget -> refreshTargets() }) { engine.refreshTarget(key) }
 
@@ -541,6 +555,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // Must stay after every property declaration (Kotlin initialises in order).
     init {
         refreshBotUser()
+        refreshAllTargets()
         loadGuild()
         startupUpdateLogic()
     }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -386,7 +387,7 @@ fun MentionSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit, on
     SheetFrame(onDismiss) {
         Text("Mentionner", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(10.dp))
-        DField(query, { query = it }, null, placeholder = "Rechercher un rôle, un membre, un salon…", trackFocus = false,
+        DField(query, { query = it }, null, placeholder = "Rechercher un rôle, un membre, un salon…",
             leading = { Icon(Icons.Rounded.Search, null, tint = dc.muted, modifier = Modifier.size(20.dp)) })
         Spacer(Modifier.height(12.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -453,7 +454,7 @@ fun MentionSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit, on
 }
 
 fun channelIcon(kind: UInt): ImageVector = when (kind) {
-    2u, 13u -> Icons.Rounded.VolumeUp
+    2u, 13u -> Icons.AutoMirrored.Rounded.VolumeUp
     5u -> Icons.Rounded.Campaign
     15u -> Icons.Rounded.Forum
     16u -> Icons.Rounded.PhotoLibrary
@@ -481,7 +482,7 @@ private fun ManualMention(pick: (String) -> Unit) {
     Collapsible("Saisie manuelle par ID", null, Icons.Rounded.Pin, false) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Segmented(listOf(0 to "Membre", 1 to "Rôle", 2 to "Salon"), kind, { kind = it })
-            DField(id, { id = it.filter(Char::isDigit) }, null, placeholder = "123456789012345678", trackFocus = false,
+            DField(id, { id = it.filter(Char::isDigit) }, null, placeholder = "123456789012345678",
                 keyboardType = androidx.compose.ui.text.input.KeyboardType.Number)
             DButton("Insérer", {
                 pick(when (kind) { 0 -> "<@$id>"; 1 -> "<@&$id>"; else -> "<#$id>" })
@@ -527,7 +528,7 @@ fun EmojiSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
         map
     }
     SheetFrame(onDismiss) {
-        DField(query, { query = it }, null, placeholder = "Rechercher un emoji (:smile:)", trackFocus = false,
+        DField(query, { query = it }, null, placeholder = "Rechercher un emoji (:smile:)",
             leading = { Icon(Icons.Rounded.Search, null, tint = dc.muted, modifier = Modifier.size(20.dp)) })
         Spacer(Modifier.height(10.dp))
         if (query.isBlank()) {

@@ -189,11 +189,11 @@ fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<S
     var creating by remember { mutableStateOf(false) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     var highlight by remember { mutableStateOf<String?>(null) }
-    // "À propos" / "Bot" requested from elsewhere (update popup, @ sheet…)
+    // "À propos" requested from elsewhere (update popup)
     LaunchedEffect(jump) {
         val target = jump?.first ?: return@LaunchedEffect
         kotlinx.coroutines.delay(120)
-        val index = listState.layoutInfo.totalItemsCount.let { n -> if (target == "about") n - 1 else n - 2 }
+        val index = listState.layoutInfo.totalItemsCount - 1
         if (index >= 0) listState.animateScrollToItem(index)
         highlight = target
         kotlinx.coroutines.delay(1600)
@@ -283,7 +283,6 @@ fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<S
                 }
             }
         }
-        item(key = "bot") { BotGroup(vm, highlight == "bot") }
         item(key = "about") { AboutGroup(vm, highlight == "about") }
     }
     if (creating) {

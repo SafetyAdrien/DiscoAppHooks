@@ -2,8 +2,6 @@
 
 package app.discoapphooks.ui
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -37,7 +35,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import uniffi.discohook_core.Severity
 import uniffi.discohook_core.WebhookTarget
-import java.util.Calendar
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import androidx.compose.ui.focus.focusRequester
@@ -55,7 +52,7 @@ sealed class EditorDialog {
 val LocalDialogs = staticCompositionLocalOf<(EditorDialog) -> Unit> { {} }
 
 @Composable
-fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier) {
+fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier, revealConnections: Int = 0) {
     val dc = Dc.c
     val messages = vm.messages
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -75,6 +72,9 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier) {
             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
         }
     }
+    LaunchedEffect(revealConnections) {
+        if (revealConnections > 0) listState.animateScrollToItem(if (vm.errorCount + vm.warningCount > 0) 1 else 0)
+    }
     LazyColumn(
         modifier.fillMaxSize().background(dc.bgPrimary),
         state = listState,
@@ -82,7 +82,7 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (vm.errorCount + vm.warningCount > 0) item(key = "issues") { IssuesBanner(vm) }
-        item(key = "targets") { TargetsCard(vm) }
+        item(key = "connections") { ConnectionsCard(vm) }
         items(shown, key = { it.key }) { m ->
             ReorderableItem(reorderState, key = m.key) { isDragging ->
                 val realIndex = messages.indexOfFirst { it.key == m.key }
@@ -154,9 +154,7 @@ private fun IssuesBanner(vm: AppViewModel) {
     val warnings = vm.warningCount
     DBox(
         "issues", if (errors > 0) "$errors erreur${if (errors > 1) "s" else ""} à corriger" else "$warnings avertissement${if (warnings > 1) "s" else ""}",
-        icon = if (errors > 0) Icons.Rounded.Error else Icons.Rounded.Warning,
         accent = if (errors > 0) dc.danger else dc.warning,
-        initiallyOpen = false,
         subtitle = if (errors > 0) "Discord refuserait ces messages en l'état" else null,
     ) {
         for (issue in vm.snapshot.issues.take(40)) {
@@ -175,20 +173,49 @@ private fun IssuesBanner(vm: AppViewModel) {
     }
 }
 
-// ── webhooks ───────────────────────────────────────────────────────────
+// ── webhooks & bots ────────────────────────────────────────────────────
+
+/** Where messages go (webhooks) and the optional bot, in one foldable box. */
+@Composable
+private fun ConnectionsCard(vm: AppViewModel) {
+    val n = vm.targets.size
+    val bot = vm.botUser?.name ?: if (vm.hasBot) "bot connecté" else null
+    val summary = when {
+        n == 0 && bot == null -> "Aucun webhook · touche pour en ajouter"
+        else -> listOfNotNull(
+            if (n == 0) "Aucun webhook" else "$n webhook${if (n > 1) "s" else ""}",
+            bot?.let { "Bot $it" },
+        ).joinToString(" · ")
+    }
+    DBox("connections", "Webhooks & Bots", subtitle = summary, issuePath = null) {
+        TargetsBox(vm)
+        BotsBox(vm)
+    }
+}
 
 @Composable
-private fun TargetsCard(vm: AppViewModel) {
+private fun TargetsBox(vm: AppViewModel) {
     val dc = Dc.c
     val dialogs = LocalDialogs.current
     var adding by remember { mutableStateOf(false) }
-    DBox("targets", "Webhooks", icon = Icons.Rounded.Webhook, badge = vm.targets.size.takeIf { it > 0 }?.toString()) {
+    // Briefly highlights the webhook that was just detected and added.
+    var fresh by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(fresh) { if (fresh != null) { kotlinx.coroutines.delay(1800); fresh = null } }
+    val channels = vm.guild?.channels.orEmpty()
+    DBox(
+        "targets", "Webhooks", badge = vm.targets.size.takeIf { it > 0 }?.toString(),
+        subtitle = vm.targets.firstOrNull { it.enabled }?.name?.let { "Envoi avec « $it »" } ?: "Où les messages sont envoyés",
+    ) {
         for (t in vm.targets) {
+            val glow by androidx.compose.animation.animateColorAsState(
+                if (t.key == fresh) dc.positive.copy(alpha = 0.18f) else dc.bgTertiary.copy(alpha = 0.5f), label = "fresh",
+            )
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clip(Shapes.md)
-                    .background(dc.bgTertiary.copy(alpha = 0.5f))
+                    .background(glow)
+                    .border(1.dp, if (t.key == fresh) dc.positive else Color.Transparent, Shapes.md)
                     .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -196,16 +223,17 @@ private fun TargetsCard(vm: AppViewModel) {
                     t.enabled, { vm.setTargetEnabled(t.key, it) },
                     colors = CheckboxDefaults.colors(checkedColor = dc.brand, uncheckedColor = dc.interactive),
                 )
-                Avatar(t.avatarUrl, 32.dp)
+                Avatar(t.avatarUrl, 36.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(t.name, fontWeight = FontWeight.SemiBold, color = dc.header, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         if (t.applicationOwned) { Spacer(Modifier.width(6.dp)); Badge("BOT") }
                     }
+                    val channel = t.channelId?.let { id -> channels.firstOrNull { it.id == id }?.let { "#${it.name}" } ?: "Salon $id" }
                     Text(
-                        listOfNotNull(t.threadId?.let { "Fil $it" }, t.channelId?.let { "Salon $it" }).joinToString(" · "),
-                        fontSize = 12.sp, color = dc.muted, maxLines = 1,
+                        listOfNotNull(channel, t.threadId?.let { "Fil $it" }).joinToString(" · "),
+                        fontSize = 12.sp, color = dc.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 var menu by remember { mutableStateOf(false) }
@@ -228,7 +256,11 @@ private fun TargetsCard(vm: AppViewModel) {
             enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
             exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut(),
         ) {
-            InlineWebhookInput(vm, autoFocus = adding, onAdded = { adding = false }, onCancel = if (vm.targets.isNotEmpty()) ({ adding = false }) else null)
+            InlineWebhookInput(
+                vm, autoFocus = adding,
+                onAdded = { t -> adding = false; fresh = t.key },
+                onCancel = if (vm.targets.isNotEmpty()) ({ adding = false }) else null,
+            )
         }
         if (vm.targets.isNotEmpty() && !adding) {
             DButton(
@@ -239,43 +271,165 @@ private fun TargetsCard(vm: AppViewModel) {
     }
 }
 
-/** URL input shown directly in the Webhooks card. */
+/**
+ * Input that validates itself: once the text looks complete (debounced),
+ * [check] runs on its own, with a spinner, then a success or error state.
+ * The paste button checks immediately.
+ */
 @Composable
-private fun InlineWebhookInput(vm: AppViewModel, autoFocus: Boolean = false, onAdded: () -> Unit = {}, onCancel: (() -> Unit)? = null) {
+private fun AutoCheckField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    looksValid: (String) -> Boolean,
+    invalidHint: String,
+    checkingText: String,
+    check: (value: String, onOk: () -> Unit, onError: (String) -> Unit) -> Unit,
+    keyboardType: KeyboardType,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    secret: Boolean = false,
+    onCancel: (() -> Unit)? = null,
+) {
     val dc = Dc.c
-    var url by remember { mutableStateOf("") }
+    val text = value.trim()
+    val valid = remember(text) { looksValid(text) }
+    var checking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val valid = remember(url) { uniffi.discohook_core.isWebhookUrl(url.trim()) }
-    val add = { if (valid && !vm.busy) { error = null; vm.addTarget(url, onDone = { url = ""; onAdded() }) { error = it } } }
-    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(autoFocus) { if (autoFocus) runCatching { focus.requestFocus() } }
+    var now by remember { mutableIntStateOf(0) } // paste → no debounce
+    // "Invalid" only once the user stops typing, not after two letters.
+    var showInvalid by remember { mutableStateOf(false) }
+    LaunchedEffect(text, now) {
+        error = null
+        showInvalid = false
+        if (!valid) {
+            if (text.isNotEmpty()) { kotlinx.coroutines.delay(1200); showInvalid = true }
+            return@LaunchedEffect
+        }
+        if (now == 0) kotlinx.coroutines.delay(450)
+        checking = true
+        check(text, { checking = false }) { checking = false; error = it }
+    }
+    val border = when {
+        error != null -> dc.danger
+        checking -> dc.brand
+        else -> null
+    }
     DField(
-        url, { url = it; error = null }, null,
-        modifier = Modifier.focusRequester(focus),
-        placeholder = "https://discord.com/api/webhooks/…",
-        keyboardType = KeyboardType.Uri,
-        trackFocus = false,
-        onDone = add,
-        leading = { Icon(Icons.Rounded.Link, null, tint = dc.muted, modifier = Modifier.size(20.dp)) },
+        value, { onValueChange(it); now = 0 }, null,
+        modifier = modifier.then(if (border != null) Modifier.border(1.dp, border, Shapes.md) else Modifier),
+        placeholder = placeholder,
+        keyboardType = keyboardType,
+        secret = secret,
+        leading = { Icon(leadingIcon, null, tint = if (valid) dc.brand else dc.muted, modifier = Modifier.size(20.dp)) },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (url.isEmpty()) PasteButton { url = it.trim() }
-                if (vm.busy) {
-                    CircularProgressIndicator(Modifier.padding(horizontal = 6.dp).size(20.dp), color = dc.brand, strokeWidth = 2.dp)
-                } else if (url.isNotEmpty()) {
-                    IconAction(
-                        Icons.Rounded.Check, "Ajouter ce webhook", add, enabled = valid, size = 32.dp,
-                        tint = if (valid) dc.brandText else dc.muted, background = if (valid) dc.brand else dc.btnSecondary,
-                    )
-                } else if (onCancel != null) {
-                    IconAction(Icons.Rounded.Close, "Annuler", onCancel, size = 32.dp)
+                when {
+                    checking -> CircularProgressIndicator(Modifier.padding(horizontal = 6.dp).size(20.dp), color = dc.brand, strokeWidth = 2.dp)
+                    value.isEmpty() -> {
+                        PasteButton { onValueChange(it.trim()); now++ }
+                        if (onCancel != null) IconAction(Icons.Rounded.Close, "Annuler", onCancel, size = 32.dp)
+                    }
+                    else -> IconAction(Icons.Rounded.Close, "Effacer", { onValueChange(""); error = null }, size = 32.dp)
                 }
             }
         },
     )
-    when {
-        error != null -> ErrorBox(error)
-        url.isNotBlank() && !valid -> Hint("Ce n'est pas une URL de webhook Discord.", color = dc.danger)
+    androidx.compose.animation.AnimatedContent(
+        when { checking -> 1; error != null -> 2; showInvalid && !valid -> 3; else -> 0 }, label = "check",
+    ) { state ->
+        when (state) {
+            1 -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.TravelExplore, null, tint = dc.brand, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Hint(checkingText, color = dc.brand)
+            }
+            2 -> ErrorBox(error)
+            3 -> Hint(invalidHint, color = dc.danger)
+            else -> Spacer(Modifier.height(0.dp))
+        }
+    }
+}
+
+/** URL input shown directly in the Webhooks box: pasting is enough. */
+@Composable
+private fun InlineWebhookInput(vm: AppViewModel, autoFocus: Boolean = false, onAdded: (WebhookTarget) -> Unit = {}, onCancel: (() -> Unit)? = null) {
+    var url by remember { mutableStateOf("") }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(autoFocus) { if (autoFocus) runCatching { focus.requestFocus() } }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AutoCheckField(
+            url, { url = it },
+            placeholder = "Colle l'URL du webhook…",
+            looksValid = { uniffi.discohook_core.isWebhookUrl(it) },
+            invalidHint = "Ce n'est pas une URL de webhook Discord (https://discord.com/api/webhooks/…).",
+            checkingText = "Détection du profil du webhook…",
+            check = { v, ok, err -> vm.addTarget(v, { t -> ok(); url = ""; onAdded(t) }, err) },
+            keyboardType = KeyboardType.Uri,
+            leadingIcon = Icons.Rounded.Link,
+            modifier = Modifier.focusRequester(focus),
+            onCancel = onCancel,
+        )
+        if (vm.targets.isEmpty()) Hint("Discord → Paramètres du salon → Intégrations → Webhooks → Copier l'URL. Le nom et l'avatar sont détectés automatiquement.")
+    }
+}
+
+private val botTokenRegex = Regex("^[A-Za-z0-9_-]{17,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{20,}$")
+
+/** Optional bot: lists channels, roles and members, moves webhooks. */
+@Composable
+private fun BotsBox(vm: AppViewModel) {
+    val dc = Dc.c
+    val user = vm.botUser
+    val g = vm.guild
+    DBox(
+        "bots", "Bot Discord",
+        subtitle = when {
+            !vm.hasBot -> "Optionnel · salons, rôles et membres du serveur"
+            user != null -> user.name + (g?.let { " · ${it.name}" } ?: "")
+            else -> "Connecté"
+        },
+        badge = if (vm.hasBot) "BOT" else null,
+    ) {
+        if (vm.hasBot) {
+            Row(
+                Modifier.fillMaxWidth().clip(Shapes.md).background(dc.bgTertiary.copy(alpha = 0.5f)).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Avatar(user?.avatarUrl, 40.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(user?.name ?: "Bot connecté", color = dc.header, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        when {
+                            vm.guildLoading -> "Chargement du serveur…"
+                            g != null -> "${g.name} · ${g.channels.size} salons · ${g.roles.size} rôles · ${g.members.size} membres"
+                            vm.guildError != null -> vm.guildError!!
+                            else -> "Ajoute un webhook pour charger son serveur"
+                        },
+                        color = if (vm.guildError != null && g == null) dc.warning else dc.muted, fontSize = 12.sp,
+                    )
+                }
+                if (vm.guildLoading) CircularProgressIndicator(Modifier.padding(horizontal = 8.dp).size(20.dp), color = dc.brand, strokeWidth = 2.dp)
+                else IconAction(Icons.Rounded.Refresh, "Actualiser le serveur", { vm.loadGuild(refresh = true) })
+            }
+            DButton("Déconnecter le bot", { vm.disconnectBot() }, kind = BtnKind.SECONDARY, small = true, icon = Icons.Rounded.LinkOff, modifier = Modifier.fillMaxWidth())
+        } else {
+            var token by remember { mutableStateOf("") }
+            AutoCheckField(
+                token, { token = it },
+                placeholder = "Colle le token de ton bot…",
+                looksValid = { botTokenRegex.matches(it.removePrefix("Bot ").trim()) },
+                invalidHint = "Un token de bot ressemble à MTA1…xYz.Gh12Ab.… (trois parties séparées par des points).",
+                checkingText = "Vérification du token et détection du bot…",
+                check = { v, ok, err -> vm.connectBot(v, err) { ok(); token = "" } },
+                keyboardType = KeyboardType.Password,
+                leadingIcon = Icons.Rounded.Key,
+                secret = true,
+            )
+            Hint("Discord ne donne pas aux webhooks la liste des salons, rôles et membres. Avec le token de ton propre bot (invité sur le serveur), l'app peut les afficher, déplacer un webhook et connaître la taille maximale des fichiers. Le token reste uniquement sur ce téléphone.")
+            Hint("Portail développeur Discord → ton application → Bot → Reset Token. Active « Server Members Intent » pour lister les membres.")
+        }
     }
 }
 
@@ -297,7 +451,7 @@ fun MessageEditor(vm: AppViewModel, index: Int, m: JsonObject, count: Int, handl
         else -> null
     }
     DBox(
-        m.key, "Message ${index + 1}", subtitle = subtitle, icon = if (v2) Icons.AutoMirrored.Rounded.ViewQuilt else Icons.Rounded.ChatBubble,
+        m.key, "Message ${index + 1}", subtitle = subtitle,
         issuePath = base, badge = badge, dragHandle = handle, dragging = dragging,
         actions = {
             ItemActions(
@@ -348,16 +502,21 @@ private fun messageSubtitle(data: JsonObject): String {
 
 @Composable
 private fun ProfileBox(vm: AppViewModel, key: String, d: String, data: JsonObject) {
+    // Without overrides, Discord uses the webhook's own profile.
+    val hook = vm.targets.firstOrNull { it.enabled } ?: vm.targets.firstOrNull()
+    val name = data.str("username")?.takeIf { it.isNotBlank() }
+    val avatar = data.str("avatar_url")?.takeIf { it.isNotBlank() }
     DBox(
-        "$key-profile", "Profil", subtitle = data.str("username") ?: "Nom et avatar du webhook par défaut",
-        icon = Icons.Rounded.AccountCircle, initiallyOpen = false, issuePath = "$d/username",
+        "$key-profile", "Profil",
+        subtitle = name ?: hook?.name?.let { "$it (profil du webhook)" } ?: "Nom et avatar du webhook par défaut",
+        issuePath = "$d/username",
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(data.str("avatar_url"), 44.dp)
+            Avatar(avatar ?: hook?.avatarUrl, 44.dp)
             Spacer(Modifier.width(12.dp))
-            PathField(vm, "$d/username", data.str("username"), "Nom d'utilisateur", maxLength = vm.limits.username.toInt(), placeholder = "Nom par défaut du webhook")
+            PathField(vm, "$d/username", data.str("username"), "Nom d'utilisateur", maxLength = vm.limits.username.toInt(), placeholder = hook?.name ?: "Nom par défaut du webhook")
         }
-        PathField(vm, "$d/avatar_url", data.str("avatar_url"), "URL de l'avatar", placeholder = "https://…", keyboardType = KeyboardType.Uri)
+        PathField(vm, "$d/avatar_url", data.str("avatar_url"), "URL de l'avatar", placeholder = if (hook != null) "Avatar de « ${hook.name} »" else "https://…", keyboardType = KeyboardType.Uri)
     }
 }
 
@@ -365,7 +524,6 @@ private fun ProfileBox(vm: AppViewModel, key: String, d: String, data: JsonObjec
 private fun ThreadBox(vm: AppViewModel, m: JsonObject, base: String, data: JsonObject) {
     val dialogs = LocalDialogs.current
     val index = base.substringAfterLast('/').toInt()
-    val hasThread = data.has("thread_name") || m.has("thread_id") || m.has("reference")
     DBox(
         "${m.key}-thread", "Fil, post de forum & modification",
         subtitle = when {
@@ -374,7 +532,7 @@ private fun ThreadBox(vm: AppViewModel, m: JsonObject, base: String, data: JsonO
             m.has("thread_id") -> "Dans le fil ${m.str("thread_id")}"
             else -> "Salon du webhook"
         },
-        icon = Icons.Rounded.Forum, initiallyOpen = hasThread, issuePath = base + "/thread_id",
+        issuePath = base + "/thread_id",
     ) {
         PathField(
             vm, "$base/data/thread_name", data.str("thread_name"), "Titre du post de forum",
@@ -414,10 +572,6 @@ private fun FilesBox(vm: AppViewModel, index: Int, key: String, d: String, data:
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(28.dp).clip(Shapes.sm).background(dc.bgTertiary.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.PermMedia, null, tint = dc.headerSecondary, modifier = Modifier.size(18.dp))
-        }
-        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text("Fichiers", color = dc.header, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Text(
@@ -434,7 +588,7 @@ private fun FilesBox(vm: AppViewModel, index: Int, key: String, d: String, data:
 private fun OptionsBox(vm: AppViewModel, index: Int, key: String, d: String, data: JsonObject, v2: Boolean) {
     val flags = data.long("flags") ?: 0L
     val am = data.child("allowed_mentions")
-    DBox("$key-options", "Options", icon = Icons.Rounded.Tune, initiallyOpen = false) {
+    DBox("$key-options", "Options") {
         if (!v2) {
             DSwitch("Masquer les aperçus de liens", flags and Flags.SUPPRESS_EMBEDS != 0L, { vm.setFlag(index, Flags.SUPPRESS_EMBEDS, it) })
         }
@@ -488,13 +642,13 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
             ItemActions(i, count, { a, b -> vm.move("$d/embeds", a, b) }, { vm.remove(p) }, { vm.duplicate(p) }, count < vm.limits.embeds.toInt())
         },
     ) {
-        DBox("${e.key}-author", "Auteur", icon = Icons.Rounded.Person, initiallyOpen = e.has("author"), issuePath = "$p/author") {
+        DBox("${e.key}-author", "Auteur", issuePath = "$p/author") {
             val a = e.child("author")
             PathField(vm, "$p/author/name", a?.str("name"), "Nom", maxLength = vm.limits.authorName.toInt())
             PathField(vm, "$p/author/url", a?.str("url"), "URL", keyboardType = KeyboardType.Uri, placeholder = "https://…")
             MediaUrlField(vm, "$p/author/icon_url", a?.str("icon_url"), "URL de l'icône", data)
         }
-        DBox("${e.key}-body", "Corps", icon = Icons.AutoMirrored.Rounded.Notes, issuePath = "$p/title") {
+        DBox("${e.key}-body", "Corps", issuePath = "$p/title") {
             PathField(vm, "$p/title", e.str("title"), "Titre", maxLength = vm.limits.embedTitle.toInt())
             PathField(vm, "$p/url", e.str("url"), "URL du titre", keyboardType = KeyboardType.Uri, placeholder = "https://…")
             PathField(
@@ -505,8 +659,8 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
         }
         val fields = e.arr("fields")
         DBox(
-            "${e.key}-fields", "Champs · ${fields.size}/${vm.limits.fields}", icon = Icons.Rounded.ViewColumn,
-            initiallyOpen = fields.isNotEmpty(), issuePath = "$p/fields",
+            "${e.key}-fields", "Champs · ${fields.size}/${vm.limits.fields}",
+            issuePath = "$p/fields",
         ) {
             fields.forEachIndexed { fi, f ->
                 key(f.key) {
@@ -529,11 +683,11 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
                 small = true, enabled = fields.size < vm.limits.fields.toInt(),
             )
         }
-        DBox("${e.key}-images", "Images", icon = Icons.Rounded.Image, initiallyOpen = e.has("image") || e.has("thumbnail"), issuePath = "$p/image") {
+        DBox("${e.key}-images", "Images", issuePath = "$p/image") {
             MediaUrlField(vm, "$p/image/url", e.child("image")?.str("url"), "Image", data)
             MediaUrlField(vm, "$p/thumbnail/url", e.child("thumbnail")?.str("url"), "Miniature", data)
         }
-        DBox("${e.key}-footer", "Pied de page", icon = Icons.AutoMirrored.Rounded.ShortText, initiallyOpen = e.has("footer") || e.has("timestamp"), issuePath = "$p/footer") {
+        DBox("${e.key}-footer", "Pied de page", issuePath = "$p/footer") {
             val f = e.child("footer")
             PathField(vm, "$p/footer/text", f?.str("text"), "Texte", singleLine = false, maxLength = vm.limits.footerText.toInt())
             MediaUrlField(vm, "$p/footer/icon_url", f?.str("icon_url"), "URL de l'icône", data)
@@ -570,18 +724,22 @@ fun ColorField(label: String, color: Long?, onChange: (Long?) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FieldLabel(label)
         Row(
-            Modifier.fillMaxWidth().clip(Shapes.md).background(dc.input).clickable { picking = true }.padding(8.dp),
+            Modifier.fillMaxWidth().clip(Shapes.md).background(dc.input).padding(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Tapping the colour opens the colour picker.
             Box(
-                Modifier.size(28.dp).clip(RoundedCornerShape(6.dp))
-                    .background(color?.let { Color(0xFF000000 or it) } ?: Color.Transparent)
-                    .border(1.dp, dc.border, RoundedCornerShape(6.dp)),
-            )
+                Modifier.size(36.dp).clip(RoundedCornerShape(8.dp))
+                    .background(color?.let { Color(0xFF000000 or it) } ?: dc.bgTertiary)
+                    .border(1.dp, if (color == null) dc.interactive.copy(alpha = 0.5f) else dc.border, RoundedCornerShape(8.dp))
+                    .clickable { picking = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (color == null) Icon(Icons.Rounded.Add, "Choisir une couleur", tint = dc.interactive, modifier = Modifier.size(18.dp))
+            }
             Spacer(Modifier.width(10.dp))
-            Text(color?.let { "#%06X".format(it) } ?: "Aucune", color = dc.text, modifier = Modifier.weight(1f))
-            if (color != null) IconAction(Icons.Rounded.Close, "Retirer la couleur", { onChange(null) }, size = 28.dp)
-            Icon(Icons.Rounded.Palette, null, tint = dc.interactive)
+            Text(color?.let { "#%06X".format(it) } ?: "Aucune", color = if (color != null) dc.text else dc.muted, modifier = Modifier.weight(1f))
+            if (color != null) IconAction(Icons.Rounded.Close, "Retirer la couleur", { onChange(null) }, size = 32.dp)
         }
     }
     if (picking) ColorPickerDialog(color, onDismiss = { picking = false }, onPick = { onChange(it); picking = false })
@@ -590,27 +748,31 @@ fun ColorField(label: String, color: Long?, onChange: (Long?) -> Unit) {
 @Composable
 private fun TimestampField(iso: String?, onChange: (String?) -> Unit, error: String?) {
     val dc = Dc.c
-    val ctx = LocalContext.current
     val millis = iso?.let { uniffi.discohook_core.iso8601ToMillis(it) }
+    var picking by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FieldLabel("Horodatage")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().clip(Shapes.md).background(dc.input).padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconAction(Icons.Rounded.CalendarMonth, "Choisir la date et l'heure", { picking = true }, tint = dc.brand, size = 36.dp)
+            Spacer(Modifier.width(6.dp))
             Text(
                 millis?.let { formatDiscordTimestamp(it / 1000, "f") } ?: "Aucun",
-                color = if (millis != null) dc.text else dc.muted, modifier = Modifier.weight(1f),
+                color = if (millis != null) dc.text else dc.muted,
+                modifier = Modifier.weight(1f).clickable { picking = true },
             )
             DButton("Maintenant", { onChange(uniffi.discohook_core.millisToIso8601(System.currentTimeMillis())) }, kind = BtnKind.SECONDARY, small = true)
-            IconAction(Icons.Rounded.CalendarMonth, "Choisir la date", {
-                val cal = Calendar.getInstance().apply { timeInMillis = millis ?: System.currentTimeMillis() }
-                DatePickerDialog(ctx, { _, y, mo, day ->
-                    TimePickerDialog(ctx, { _, h, mi ->
-                        val c = Calendar.getInstance().apply { set(y, mo, day, h, mi, 0); set(Calendar.MILLISECOND, 0) }
-                        onChange(uniffi.discohook_core.millisToIso8601(c.timeInMillis))
-                    }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), android.text.format.DateFormat.is24HourFormat(ctx)).show()
-                }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
-            })
-            if (millis != null || iso != null) IconAction(Icons.Rounded.Close, "Retirer", { onChange(null) }, tint = dc.danger)
+            if (millis != null || iso != null) IconAction(Icons.Rounded.Close, "Retirer", { onChange(null) }, tint = dc.danger, size = 36.dp)
         }
         if (error != null) Text(error, color = dc.danger, fontSize = 12.sp)
+    }
+    if (picking) {
+        DateTimePickerSheet(
+            initialMillis = millis ?: System.currentTimeMillis(),
+            onDismiss = { picking = false },
+            onPick = { onChange(uniffi.discohook_core.millisToIso8601(it)); picking = false },
+        )
     }
 }

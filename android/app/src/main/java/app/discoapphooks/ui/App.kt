@@ -116,8 +116,6 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     var section by remember { mutableStateOf(Tab.EDITOR) } // EDITOR = editor/preview pager
     val current = if (section == Tab.EDITOR) (if (pager.currentPage == 0 || wide) Tab.EDITOR else Tab.PREVIEW) else section
 
-    // The input bar exists only while an editor field is being edited.
-    val registry = remember { FieldRegistry() }
     val focusManager = LocalFocusManager.current
     var importFor by remember { mutableStateOf<ActiveField?>(null) }
     var mentionFor by remember { mutableStateOf<ActiveField?>(null) }
@@ -126,6 +124,14 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     var settingsJump by remember { mutableStateOf<Pair<String, Int>?>(null) }
     val jumpTo = { target: String -> section = Tab.YOU; settingsJump = target to ((settingsJump?.second ?: 0) + 1) }
     val goToAbout = { jumpTo("about") }
+    // "Connecter un bot" → Éditeur › Webhooks & Bots › Bot, unfolded
+    var revealBots by remember { mutableIntStateOf(0) }
+    val goToBots = {
+        section = Tab.EDITOR
+        scope.launch { pager.animateScrollToPage(0) }
+        openBoxes("connections", "bots")
+        revealBots++
+    }
     val richActions = remember {
         object : RichActions {
             override fun openImport(field: ActiveField) { focusManager.clearFocus(); importFor = field }
@@ -134,15 +140,8 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
         }
     }
     val imeVisible = WindowInsets.isImeVisible
-    var imeWasVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(imeVisible) {
-        if (imeWasVisible && !imeVisible) focusManager.clearFocus() // keyboard dismissed → editing ends
-        imeWasVisible = imeVisible
-    }
     LaunchedEffect(current) { if (current != Tab.EDITOR) focusManager.clearFocus() }
 
-    val activeField = registry.active
-    val showInputBar = current == Tab.EDITOR && activeField != null
     BackHandler(enabled = section != Tab.EDITOR || pager.currentPage != 0) {
         if (section != Tab.EDITOR) section = Tab.EDITOR else scope.launch { pager.animateScrollToPage(0) }
     }
@@ -163,20 +162,12 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                 )
             },
             bottomBar = {
-                Column {
-                    if (showInputBar && activeField != null) {
-                        ChatInputBar(
-                            vm, activeField, richActions,
-                            Modifier.background(dc.bgPrimary).padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
-                    }
-                    if (!imeVisible) {
-                        TabBar(current, wide, vm.errorCount) { tab ->
-                            when (tab) {
-                                Tab.EDITOR -> { section = Tab.EDITOR; scope.launch { pager.animateScrollToPage(0) } }
-                                Tab.PREVIEW -> { section = Tab.EDITOR; scope.launch { pager.animateScrollToPage(1) } }
-                                else -> section = tab
-                            }
+                if (!imeVisible) {
+                    TabBar(current, wide, vm.errorCount) { tab ->
+                        when (tab) {
+                            Tab.EDITOR -> { section = Tab.EDITOR; scope.launch { pager.animateScrollToPage(0) } }
+                            Tab.PREVIEW -> { section = Tab.EDITOR; scope.launch { pager.animateScrollToPage(1) } }
+                            else -> section = tab
                         }
                     }
                 }
@@ -188,14 +179,14 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                     Tab.YOU -> SettingsScreen(vm, onEditTheme, settingsJump)
                     else -> if (wide) {
                         Row(Modifier.fillMaxSize()) {
-                            CompositionLocalProvider(LocalFieldRegistry provides registry) { EditorPane(vm, Modifier.weight(1f)) }
+                            EditorPane(vm, Modifier.weight(1f), revealBots)
                             VerticalDivider(color = dc.divider)
                             PreviewPane(vm, Modifier.weight(1f))
                         }
                     } else {
                         HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
                             if (page == 0) {
-                                CompositionLocalProvider(LocalFieldRegistry provides registry) { EditorPane(vm) }
+                                EditorPane(vm, revealConnections = revealBots)
                             } else {
                                 PreviewPane(vm)
                             }
@@ -209,7 +200,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     }
 
     importFor?.let { ImportSheet(vm, it) { importFor = null } }
-    mentionFor?.let { MentionSheet(vm, it, onDismiss = { mentionFor = null }, onConnectBot = { mentionFor = null; jumpTo("bot") }) }
+    mentionFor?.let { MentionSheet(vm, it, onDismiss = { mentionFor = null }, onConnectBot = { mentionFor = null; goToBots() }) }
     emojiFor?.let { EmojiSheet(vm, it) { emojiFor = null } }
     // A bottom sheet shown in the very first frame never animates in (its
     // window isn't laid out yet): wait for the screen to settle.
@@ -234,7 +225,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     when (val d = dialog) {
         null -> {}
         EditorDialog.AddTarget -> AddTargetDialog(vm) { dialog = null }
-        is EditorDialog.EditTarget -> EditTargetDialog(vm, d.target, onDismiss = { dialog = null }, onConnectBot = { jumpTo("bot") })
+        is EditorDialog.EditTarget -> EditTargetDialog(vm, d.target, onDismiss = { dialog = null }, onConnectBot = { goToBots() })
         is EditorDialog.Json -> JsonEditorDialog(vm, d.messageIndex) { dialog = null }
         is EditorDialog.Restore -> RestoreDialog(vm, d.messageIndex) { dialog = null }
         EditorDialog.AddMessage -> AddMessageDialog(vm) { dialog = null }

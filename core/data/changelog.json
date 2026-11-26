@@ -1,6 +1,23 @@
 {
   "versions": [
     {
+      "version": "beta-0.2",
+      "date": "2026-11-26",
+      "title": "Webhooks & Bots réunis, éditeur allégé",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Nouveau sélecteur de date et d'heure pour l'horodatage des embeds : calendrier, horloge, raccourcis (maintenant, dans 1 h, demain 9:00, dans 1 semaine) et aperçu en direct." },
+        { "kind": "change", "text": "Le bot Discord quitte l'onglet Vous : il rejoint les webhooks dans la section pliable « Webhooks & Bots » de l'éditeur, avec une sous-section pour chacun." },
+        { "kind": "change", "text": "Validation automatique : coller une URL de webhook ou un token de bot suffit, le profil (nom, avatar, salon) est détecté et ajouté sans bouton à toucher." },
+        { "kind": "change", "text": "Les profils des webhooks sont actualisés au démarrage, et le profil d'un message affiche le nom et l'avatar du webhook utilisé par défaut." },
+        { "kind": "change", "text": "Tous les conteneurs de l'éditeur sont pliés par défaut pour gagner de la place." },
+        { "kind": "visual", "text": "Les outils fichier, @ et emoji sont côte à côte en haut à gauche des zones de rédaction ; les icônes sur fond gris des conteneurs sont retirées." },
+        { "kind": "visual", "text": "La barre de saisie en bas de l'éditeur est retirée ; la couleur s'ouvre en touchant directement sa pastille (icône palette retirée)." },
+        { "kind": "fix", "text": "Zone morte dans l'éditeur : des champs pouvaient refuser la saisie quand les embeds ou conteneurs étaient entièrement ouverts." },
+        { "kind": "fix", "text": "Messages d'erreur Discord traduits (webhook introuvable, token invalide, permissions manquantes…)." }
+      ]
+    },
+    {
       "version": "beta-0.1",
       "date": "2026-11-26",
       "title": "Nouvel Éditeur de messages repensé pour Discord",

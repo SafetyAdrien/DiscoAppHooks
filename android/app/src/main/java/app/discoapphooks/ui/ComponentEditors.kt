@@ -118,10 +118,10 @@ private fun ComponentItem(
         ActionRowEditor(vm, arrPath, i, c, siblings.size, data, parent, handle, dragging)
         return
     }
-    val (label, icon) = typeInfo(type)
+    val label = typeInfo(type).first
     val accent = if (type == CT.CONTAINER) c.long("accent_color")?.let { Color(0xFF000000 or it) } else null
     DBox(
-        c.key, label, subtitle = summary(c), icon = icon, accent = accent, issuePath = p,
+        c.key, label, subtitle = summary(c), accent = accent, issuePath = p,
         dragHandle = handle, dragging = dragging,
         actions = {
             ItemActions(i, siblings.size, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }) { dismiss ->
@@ -221,8 +221,7 @@ private fun GalleryEditor(vm: AppViewModel, p: String, c: JsonObject, data: Json
         key(item.key) {
             val ip = "$p/items/$gi"
             DBox(
-                item.key, "Média ${gi + 1}", subtitle = item.child("media")?.str("url"), icon = Icons.Rounded.Image, issuePath = ip,
-                initiallyOpen = item.child("media")?.str("url").isNullOrBlank(),
+                item.key, "Média ${gi + 1}", subtitle = item.child("media")?.str("url"), issuePath = ip,
                 actions = { ItemActions(gi, items.size, { a, b -> vm.move("$p/items", a, b) }, { vm.remove(ip) }, { vm.duplicate(ip) }, items.size < max) },
             ) {
                 MediaUrlField(vm, "$ip/media/url", item.child("media")?.str("url"), "URL", data)
@@ -261,7 +260,7 @@ fun ActionRowEditor(
     val max = vm.limits.rowWidth.toInt()
     DBox(
         row.key, if (hasSelect) "Menu déroulant" else "Rangée de boutons", subtitle = summary(row),
-        icon = if (hasSelect) Icons.AutoMirrored.Rounded.List else Icons.Rounded.SmartButton, issuePath = p,
+        issuePath = p,
         dragHandle = handle, dragging = dragging,
         actions = {
             ItemActions(i, count, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }) { dismiss ->
@@ -279,8 +278,7 @@ fun ActionRowEditor(
                 if (child.int("type") == CT.BUTTON) {
                     DBox(
                         child.key, child.str("label") ?: child.child("emoji")?.str("name") ?: "Bouton ${ci + 1}",
-                        subtitle = styleName(child.int("style")), icon = Icons.Rounded.SmartButton, issuePath = cp,
-                        initiallyOpen = false,
+                        subtitle = styleName(child.int("style")), issuePath = cp,
                         actions = { ItemActions(ci, children.size, { a, b -> vm.move("$p/components", a, b) }, { vm.remove(cp) }, { vm.duplicate(cp) }, children.size < max) },
                     ) { ButtonFields(vm, cp, child) }
                 } else {
@@ -390,7 +388,7 @@ private fun SelectFields(vm: AppViewModel, p: String, s: JsonObject) {
             key(o.key) {
                 val op = "$p/options/$oi"
                 DBox(
-                    o.key, o.str("label") ?: "Option ${oi + 1}", subtitle = o.str("value"), issuePath = op, initiallyOpen = false,
+                    o.key, o.str("label") ?: "Option ${oi + 1}", subtitle = o.str("value"), issuePath = op,
                     actions = { ItemActions(oi, options.size, { a, b -> vm.move("$p/options", a, b) }, { vm.remove(op) }, { vm.duplicate(op) }, options.size < max) },
                 ) {
                     PathField(vm, "$op/label", o.str("label"), "Libellé", maxLength = vm.limits.optionText.toInt())

@@ -181,7 +181,6 @@ impl Storage {
         for id in [&mut s.theme_id, &mut s.light_theme_id, &mut s.dark_theme_id] {
             *id = crate::theme::migrate_theme_id(id).to_string();
         }
-        s.custom_themes.iter_mut().for_each(|t| t.colors.normalize());
         s
     }
     pub fn save_settings(&self, s: &Settings) -> Result<()> {

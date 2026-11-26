@@ -62,7 +62,7 @@ private val LocalBoxLevel = compositionLocalOf { 0 }
 /** Where a writing field lives, so files / mentions can be placed there. */
 data class RichTarget(val messageIndex: Int, val anchorPath: String)
 
-/** A writing field that currently has (or last had) the focus. */
+/** A writing field, as seen by the import / mention / emoji sheets. */
 class ActiveField(
     val id: Long,
     val label: String?,
@@ -72,20 +72,6 @@ class ActiveField(
     val insert: (String) -> Unit,
     val focus: () -> Unit,
 )
-
-/**
- * Tracks the focused editor field. Provided only around the editor pane:
- * the chat input bar shows while [active] is set; fields in dialogs,
- * settings or the preview never register.
- */
-@Stable
-class FieldRegistry {
-    var active by mutableStateOf<ActiveField?>(null)
-    /** Kept after focus loss so sheets opened from the bar can still insert. */
-    var last: ActiveField? = null
-}
-
-val LocalFieldRegistry = staticCompositionLocalOf<FieldRegistry?> { null }
 
 /** Opens the rich-input sheets (provided by the main screen). */
 interface RichActions {
@@ -320,9 +306,9 @@ fun DBox(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    icon: ImageVector? = null,
     accent: Color? = null,
-    initiallyOpen: Boolean = true,
+    /** Every box starts folded, to keep the editor compact. */
+    initiallyOpen: Boolean = false,
     issuePath: String? = null,
     badge: String? = null,
     /** Drag & drop: modifier carrying the drag gesture (shows a handle). */
@@ -378,13 +364,6 @@ fun DBox(
                 ) { Icon(Icons.Rounded.DragIndicator, "Maintenir pour déplacer", tint = if (dragging) dc.brand else dc.muted, modifier = Modifier.size(22.dp)) }
                 Spacer(Modifier.width(2.dp))
             }
-            if (icon != null) {
-                Box(
-                    Modifier.size(if (level == 0) 32.dp else 28.dp).clip(Shapes.sm).background(dc.bgTertiary.copy(alpha = 0.6f)),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(icon, null, tint = dc.headerSecondary, modifier = Modifier.size(18.dp)) }
-                Spacer(Modifier.width(10.dp))
-            }
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -431,6 +410,9 @@ fun DBox(
 
 /** Open/closed state of every box, by key (process lifetime). */
 private val boxOpenStates = androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>()
+
+/** Unfolds boxes from outside (e.g. "Connecter un bot" from a sheet). */
+fun openBoxes(vararg keys: String) { for (k in keys) boxOpenStates[k] = true }
 
 /**
  * Drag & drop list of boxes. Each move is applied to the document as one
@@ -522,12 +504,10 @@ fun DField(
     monospace: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
-    /** Register this field for the editor's chat input bar. */
-    trackFocus: Boolean = true,
     onDone: (() -> Unit)? = null,
     /** Message / place this field belongs to. */
     rich: RichTarget? = null,
-    /** Message-writing field: shows the media (left) and @ (right) tools. */
+    /** Message-writing field: shows the media, @ and emoji tools. */
     tools: Boolean = false,
     secret: Boolean = false,
 ) {
@@ -537,7 +517,6 @@ fun DField(
         if (value != tfv.text) tfv = TextFieldValue(value, TextRange(value.length))
     }
     val latestOnChange by rememberUpdatedState(onValueChange)
-    val registry = if (trackFocus) LocalFieldRegistry.current else null
     val richActions = LocalRichActions.current
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val myId = remember { ++fieldIds }
@@ -555,9 +534,6 @@ fun DField(
             },
             focus = { runCatching { focusRequester.requestFocus() } },
         )
-    }
-    DisposableEffect(registry) {
-        onDispose { if (registry?.active?.id == myId) registry.active = null }
     }
     val count = remember(tfv.text) { tfv.text.discordLength() }
     val over = maxLength != null && count > maxLength
@@ -582,16 +558,7 @@ fun DField(
             },
             modifier = Modifier
                 .focusProperties { canFocus = UserInput.started }
-                .focusRequester(focusRequester)
-                .onFocusChanged { f ->
-                    if (registry == null) return@onFocusChanged
-                    if (f.isFocused) {
-                        registry.active = active
-                        registry.last = active
-                    } else if (registry.active?.id == myId) {
-                        registry.active = null
-                    }
-                },
+                .focusRequester(focusRequester),
             singleLine = singleLine,
             minLines = minLines,
             maxLines = if (singleLine) 1 else 30,
@@ -616,14 +583,14 @@ fun DField(
                         .border(1.dp, if (isErr || over) dc.danger else dc.border, Shapes.md),
                 ) {
                     if (tools && rich != null && richActions != null) {
-                        // Media tool top-left, mention tool top-right, inside the input
+                        // Writing tools, side by side at the top-left of the input
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 6.dp),
+                            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             InputTool(Icons.Rounded.PermMedia, "Importer un fichier ou un média") { richActions.openImport(active) }
-                            Spacer(Modifier.weight(1f))
                             InputTool(Icons.Rounded.AlternateEmail, "Mentionner") { richActions.openMentions(active) }
+                            InputTool(Icons.Rounded.EmojiEmotions, "Emoji") { richActions.openEmojis(active) }
                         }
                     }
                     Row(
@@ -659,9 +626,9 @@ fun DField(
 private fun InputTool(icon: ImageVector, description: String, onClick: () -> Unit) {
     val dc = Dc.c
     Box(
-        Modifier.size(34.dp).clip(Shapes.sm).background(dc.bgTertiary.copy(alpha = 0.55f)).clickable(onClick = onClick),
+        Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, description, tint = dc.interactive, modifier = Modifier.size(19.dp)) }
+    ) { Icon(icon, description, tint = dc.interactive, modifier = Modifier.size(20.dp)) }
 }
 
 /** A [DField] bound to a JSON Pointer of the document. */

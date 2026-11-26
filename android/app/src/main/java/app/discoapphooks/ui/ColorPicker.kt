@@ -274,7 +274,7 @@ private fun ChannelRow(label: String, value: Float, range: ClosedFloatingPointRa
         val shown = if (range.endInclusive > 100f && label != "H") value.toInt().toString() else String.format(java.util.Locale.ROOT, "%.1f", value).removeSuffix(".0")
         DField(
             shown, { t -> t.replace(',', '.').toFloatOrNull()?.let { onChange(it.coerceIn(range.start, range.endInclusive)) } },
-            null, modifier = Modifier.width(78.dp), keyboardType = KeyboardType.Decimal, trackFocus = false,
+            null, modifier = Modifier.width(78.dp), keyboardType = KeyboardType.Decimal,
         )
     }
 }
@@ -283,7 +283,7 @@ private fun ChannelRow(label: String, value: Float, range: ClosedFloatingPointRa
 private fun HexEditor(hex: String, withAlpha: Boolean, onParsed: (String) -> Unit) {
     DField(
         hex, { t -> val clean = t.trim(); if (clean.removePrefix("#").length in listOf(3, 6) + if (withAlpha) listOf(4, 8) else emptyList()) onParsed(if (clean.startsWith("#")) clean else "#$clean") },
-        "Hexadécimal", monospace = true, trackFocus = false,
+        "Hexadécimal", monospace = true,
         placeholder = if (withAlpha) "#RRGGBBAA" else "#RRGGBB",
     )
 }
@@ -296,7 +296,7 @@ private fun CssEditor(info: uniffi.discohook_core.ColorInfo, copy: (AnnotatedStr
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         DField(
             text, { text = it; if (parseColorText(it) != null) onParsed(it) }, "Valeur CSS",
-            placeholder = "rebeccapurple, rgb(88 101 242), hsl(235 86% 65%), 5793266…", monospace = true, trackFocus = false,
+            placeholder = "rebeccapurple, rgb(88 101 242), hsl(235 86% 65%), 5793266…", monospace = true,
         )
         if (text.isNotBlank() && parsed == null) Hint("Valeur non reconnue.", color = dc.danger)
         val outputs = listOfNotNull(

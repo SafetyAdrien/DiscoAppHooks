@@ -83,7 +83,20 @@ pub fn describe_discord_error(status: u16, body: &str) -> String {
             _ => format!("Erreur HTTP {status}"),
         };
     };
-    let mut msg = format!("{} (code {})", get_str(&v, "message").unwrap_or("Erreur Discord"), v.get("code").cloned().unwrap_or(json!(status)));
+    let code = v.get("code").and_then(Value::as_u64).unwrap_or(status as u64);
+    // Common errors, in plain French
+    let known = match code {
+        10015 => Some("Webhook introuvable : il a été supprimé ou l'URL est incorrecte"),
+        50027 => Some("Token du webhook invalide : recopie l'URL complète depuis Discord"),
+        10008 => Some("Message introuvable (supprimé ?)"),
+        10003 => Some("Salon introuvable"),
+        50013 => Some("Permissions manquantes"),
+        _ => None,
+    };
+    let mut msg = match known {
+        Some(k) => format!("{k} (code {code})"),
+        None => format!("{} (code {code})", get_str(&v, "message").unwrap_or("Erreur Discord")),
+    };
     let mut details = vec![];
     if let Some(e) = v.get("errors") {
         flatten_errors(e, "", &mut details);
