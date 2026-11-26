@@ -1,0 +1,953 @@
+@file:OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+
+package app.discoapphooks.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.discoapphooks.AppViewModel
+import app.discoapphooks.ui.theme.Dc
+import app.discoapphooks.ui.theme.Shapes
+import app.discoapphooks.ui.theme.SquircleShape
+import coil.compose.AsyncImage
+import uniffi.discohook_core.Issue
+import uniffi.discohook_core.Severity
+
+val LocalIssues = staticCompositionLocalOf<Map<String, List<Issue>>> { emptyMap() }
+private val LocalBoxLevel = compositionLocalOf { 0 }
+/** Where a writing field lives, so files / mentions can be placed there. */
+data class RichTarget(val messageIndex: Int, val anchorPath: String)
+
+/** A writing field that currently has (or last had) the focus. */
+class ActiveField(
+    val id: Long,
+    val label: String?,
+    val rich: RichTarget?,
+    val text: () -> String,
+    /** Inserts at the cursor (replacing the selection). */
+    val insert: (String) -> Unit,
+    val focus: () -> Unit,
+)
+
+/**
+ * Tracks the focused editor field. Provided only around the editor pane:
+ * the chat input bar shows while [active] is set; fields in dialogs,
+ * settings or the preview never register.
+ */
+@Stable
+class FieldRegistry {
+    var active by mutableStateOf<ActiveField?>(null)
+    /** Kept after focus loss so sheets opened from the bar can still insert. */
+    var last: ActiveField? = null
+}
+
+val LocalFieldRegistry = staticCompositionLocalOf<FieldRegistry?> { null }
+
+/** Opens the rich-input sheets (provided by the main screen). */
+interface RichActions {
+    fun openImport(field: ActiveField)
+    fun openMentions(field: ActiveField)
+    fun openEmojis(field: ActiveField)
+}
+
+val LocalRichActions = staticCompositionLocalOf<RichActions?> { null }
+
+private var fieldIds = 0L
+
+/**
+ * Without a prior touch (non-touch mode, common on old Android), Compose
+ * gives the first focusable element the focus at launch, and a focused
+ * text field opens the keyboard. Text fields can only take the focus once
+ * the user has touched the screen or pressed a key.
+ */
+object UserInput {
+    var started by mutableStateOf(false)
+}
+
+/** Inside an action sheet rows are separated by 1 dp gaps instead of dividers. */
+private val LocalInMenu = staticCompositionLocalOf { false }
+
+@Composable
+fun issueAt(path: String): Issue? {
+    val list = LocalIssues.current[path] ?: return null
+    return list.firstOrNull { it.severity == Severity.ERROR } ?: list.firstOrNull()
+}
+
+@Composable
+fun severityUnder(path: String): Severity? {
+    val map = LocalIssues.current
+    var result: Severity? = null
+    for ((p, list) in map) {
+        if (p == path || p.startsWith("$path/")) {
+            if (list.any { it.severity == Severity.ERROR }) return Severity.ERROR
+            result = Severity.WARNING
+        }
+    }
+    return result
+}
+
+/** Character count as Discord sees it (code points, not UTF-16 units). */
+fun String.discordLength(): Int = codePointCount(0, length)
+
+// ── buttons ────────────────────────────────────────────────────────────
+
+enum class BtnKind { BRAND, SECONDARY, SUCCESS, DANGER, GHOST }
+
+@Composable
+fun DButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    kind: BtnKind = BtnKind.BRAND,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    small: Boolean = false,
+    loading: Boolean = false,
+) {
+    val dc = Dc.c
+    val bg = when (kind) {
+        BtnKind.BRAND -> dc.brand
+        BtnKind.SECONDARY -> dc.btnSecondary
+        BtnKind.SUCCESS -> dc.btnSuccess
+        BtnKind.DANGER -> dc.btnDanger
+        BtnKind.GHOST -> Color.Transparent
+    }
+    val fg = when (kind) {
+        BtnKind.BRAND -> dc.brandText
+        BtnKind.SECONDARY, BtnKind.GHOST -> dc.header
+        else -> Color.White
+    }
+    val active = enabled && !loading
+    val shape = if (small) Shapes.sm else Shapes.md
+    Box(
+        modifier
+            .heightIn(min = if (small) 36.dp else 44.dp)
+            .clip(shape)
+            .background(if (active) bg else bg.copy(alpha = 0.5f))
+            .then(if (kind == BtnKind.GHOST) Modifier.border(1.dp, dc.border, shape) else Modifier)
+            .clickable(enabled = active, onClick = onClick)
+            .padding(horizontal = if (small) 14.dp else 18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            val tint = fg.copy(alpha = if (enabled) 1f else 0.6f)
+            if (loading) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = fg, strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+            } else if (icon != null) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(if (small) 18.dp else 20.dp))
+                if (text.isNotEmpty()) Spacer(Modifier.width(8.dp))
+            }
+            if (text.isNotEmpty()) {
+                Text(
+                    text, color = tint, fontSize = if (small) 14.sp else 15.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** Round icon button (Discord header / chat bar style). */
+@Composable
+fun IconAction(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    tint: Color = Dc.c.interactive,
+    size: Dp = 40.dp,
+    background: Color = Color.Transparent,
+) {
+    Box(
+        Modifier.size(size).clip(CircleShape).background(background).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, description, tint = if (enabled) tint else tint.copy(alpha = 0.3f), modifier = Modifier.size(if (size < 36.dp) 18.dp else 22.dp))
+    }
+}
+
+// ── action sheets (Discord mobile menus) ───────────────────────────────
+
+/**
+ * Bottom action sheet replacing dropdown menus, like Discord mobile's
+ * long-press menus: rows grouped in a rounded card.
+ */
+@Composable
+fun DMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    @Suppress("UNUSED_PARAMETER") containerColor: Color = Color.Unspecified,
+    title: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!expanded) return
+    val dc = Dc.c
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        containerColor = dc.bgSecondaryAlt,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(width = 36.dp, height = 4.dp).clip(CircleShape).background(dc.interactive.copy(alpha = 0.4f)))
+        },
+    ) {
+        Column(
+            modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp),
+        ) {
+            if (title != null) {
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
+            }
+            CompositionLocalProvider(LocalInMenu provides true) {
+                Column(
+                    Modifier.fillMaxWidth().clip(Shapes.lg).background(dc.divider),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DMenuItem(text: String, icon: ImageVector?, onClick: () -> Unit, danger: Boolean = false, enabled: Boolean = true) {
+    val dc = Dc.c
+    val color = (if (danger) dc.danger else dc.header).let { if (enabled) it else it.copy(alpha = 0.4f) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(dc.bgSecondary)
+            .clickable(enabled = enabled, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, color = color, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        if (icon != null) Icon(icon, null, tint = if (danger) color else dc.interactive.copy(alpha = if (enabled) 1f else 0.4f), modifier = Modifier.size(22.dp))
+    }
+}
+
+@Composable
+fun MenuDivider() {
+    if (LocalInMenu.current) return
+    HorizontalDivider(color = Dc.c.divider, thickness = 1.dp, modifier = Modifier.padding(horizontal = 16.dp))
+}
+
+/**
+ * Up / down / overflow actions for any list element ("box"). The overflow
+ * sheet always offers duplicate & delete and can be extended.
+ */
+@Composable
+fun ItemActions(
+    index: Int,
+    count: Int,
+    onMove: (Int, Int) -> Unit,
+    onDelete: () -> Unit,
+    onDuplicate: (() -> Unit)? = null,
+    canDuplicate: Boolean = true,
+    extra: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit = {},
+) {
+    var menu by remember { mutableStateOf(false) }
+    IconAction(Icons.Rounded.MoreHoriz, "Actions", { menu = true }, size = 36.dp)
+    DMenu(menu, { menu = false }) {
+        DMenuItem("Monter", Icons.Rounded.ArrowUpward, { menu = false; onMove(index, index - 1) }, enabled = index > 0)
+        MenuDivider()
+        DMenuItem("Descendre", Icons.Rounded.ArrowDownward, { menu = false; onMove(index, index + 1) }, enabled = index < count - 1)
+        MenuDivider()
+        if (onDuplicate != null) {
+            DMenuItem("Dupliquer", Icons.Rounded.ContentCopy, { menu = false; onDuplicate() }, enabled = canDuplicate)
+            MenuDivider()
+        }
+        extra { menu = false }
+        DMenuItem("Supprimer", Icons.Rounded.Delete, { menu = false; onDelete() }, danger = true)
+    }
+}
+
+// ── boxes ──────────────────────────────────────────────────────────────
+
+/**
+ * Collapsible, nestable box: the building block of the whole editor.
+ * Top-level boxes are 16 dp squircle cards; nested ones alternate surface
+ * colours so the hierarchy stays readable. Issues tint the border.
+ */
+@Composable
+fun DBox(
+    stateKey: String,
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    accent: Color? = null,
+    initiallyOpen: Boolean = true,
+    issuePath: String? = null,
+    badge: String? = null,
+    /** Drag & drop: modifier carrying the drag gesture (shows a handle). */
+    dragHandle: Modifier? = null,
+    dragging: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dc = Dc.c
+    val level = LocalBoxLevel.current
+    val lift by animateFloatAsState(if (dragging) 1f else 0f, label = "lift")
+    // Keyed by the element's stable key, not by position: survives drag & drop.
+    val open = boxOpenStates[stateKey] ?: initiallyOpen
+    val setOpen = { v: Boolean -> boxOpenStates[stateKey] = v }
+    val severity = issuePath?.let { severityUnder(it) }
+    val shape: Shape = if (level == 0) Shapes.lg else Shapes.md
+    val bg = if (level % 2 == 0) dc.bgSecondary else dc.bgPrimary
+    val borderColor = when (severity) {
+        Severity.ERROR -> dc.danger
+        Severity.WARNING -> dc.warning.copy(alpha = 0.7f)
+        null -> dc.border
+    }
+    val rotation by animateFloatAsState(if (open) 0f else -90f, label = "chevron")
+    Column(
+        modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = 1f + 0.02f * lift
+                scaleY = 1f + 0.02f * lift
+            }
+            .shadow((10 * lift).dp, shape, clip = false)
+            .clip(shape)
+            .background(bg)
+            .border(if (dragging) 2.dp else 1.dp, if (dragging) dc.brand else borderColor, shape)
+            .then(
+                if (accent != null) Modifier.drawBehind {
+                    drawRoundRect(accent, size = Size(4.dp.toPx(), size.height), cornerRadius = CornerRadius(2.dp.toPx()))
+                } else Modifier,
+            ),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { setOpen(!open) }
+                .padding(start = if (accent != null) 14.dp else 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                .heightIn(min = if (level == 0) 52.dp else 46.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (dragHandle != null) {
+                Box(
+                    dragHandle.size(width = 26.dp, height = 40.dp).clip(Shapes.sm),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Rounded.DragIndicator, "Maintenir pour déplacer", tint = if (dragging) dc.brand else dc.muted, modifier = Modifier.size(22.dp)) }
+                Spacer(Modifier.width(2.dp))
+            }
+            if (icon != null) {
+                Box(
+                    Modifier.size(if (level == 0) 32.dp else 28.dp).clip(Shapes.sm).background(dc.bgTertiary.copy(alpha = 0.6f)),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(icon, null, tint = dc.headerSecondary, modifier = Modifier.size(18.dp)) }
+                Spacer(Modifier.width(10.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title,
+                        color = dc.header,
+                        fontSize = if (level == 0) 16.sp else 15.sp,
+                        fontWeight = if (level == 0) FontWeight.Bold else FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (badge != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Badge(badge)
+                    }
+                }
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, color = dc.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (severity != null) {
+                Icon(
+                    if (severity == Severity.ERROR) Icons.Rounded.Error else Icons.Rounded.Warning, null,
+                    tint = if (severity == Severity.ERROR) dc.danger else dc.warning,
+                    modifier = Modifier.padding(horizontal = 4.dp).size(18.dp),
+                )
+            }
+            actions()
+            Icon(
+                Icons.Rounded.ExpandMore, if (open) "Replier" else "Déplier",
+                tint = dc.interactive,
+                modifier = Modifier.padding(horizontal = 6.dp).size(22.dp).rotate(rotation),
+            )
+        }
+        AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            CompositionLocalProvider(LocalBoxLevel provides level + 1) {
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 14.dp, top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+/** Open/closed state of every box, by key (process lifetime). */
+private val boxOpenStates = androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>()
+
+/**
+ * Drag & drop list of boxes. Each move is applied to the document as one
+ * undo step when the item is dropped.
+ */
+@Composable
+fun <T> ReorderBoxes(
+    items: List<T>,
+    itemKey: (T) -> String,
+    arrayPath: String,
+    vm: AppViewModel,
+    spacing: Dp = 10.dp,
+    content: @Composable (index: Int, item: T, handle: Modifier, dragging: Boolean) -> Unit,
+) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    sh.calvin.reorderable.ReorderableColumn(
+        list = items,
+        onSettle = { from, to -> if (from != to) vm.move(arrayPath, from, to) },
+        verticalArrangement = Arrangement.spacedBy(spacing),
+        onMove = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove) },
+    ) { index, item, dragging ->
+        key(itemKey(item)) {
+            val handle = Modifier.draggableHandle(
+                onDragStarted = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
+            )
+            content(index, item, handle, dragging)
+        }
+    }
+}
+
+@Composable
+fun Badge(text: String, color: Color = Dc.c.brand) {
+    Box(Modifier.clip(RoundedCornerShape(4.dp)).background(color).padding(horizontal = 5.dp, vertical = 1.dp)) {
+        Text(text, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, lineHeight = 13.sp)
+    }
+}
+
+/** Field caption: sentence case, like Discord's current forms. */
+@Composable
+fun FieldLabel(text: String, modifier: Modifier = Modifier, trailing: @Composable RowScope.() -> Unit = {}) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Dc.c.headerSecondary, modifier = Modifier.weight(1f))
+        trailing()
+    }
+}
+
+/** Error shown inside a dialog (toasts would be hidden behind it). */
+@Composable
+fun ErrorBox(message: String?) {
+    if (message.isNullOrBlank()) return
+    val dc = Dc.c
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(Shapes.md)
+            .background(dc.danger.copy(alpha = 0.12f))
+            .border(1.dp, dc.danger.copy(alpha = 0.6f), Shapes.md)
+            .padding(12.dp),
+    ) {
+        Icon(Icons.Rounded.Error, null, tint = dc.danger, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(message, color = dc.text, fontSize = 14.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable
+fun Hint(text: String, modifier: Modifier = Modifier, color: Color = Dc.c.muted) {
+    Text(text, modifier = modifier, fontSize = 13.sp, lineHeight = 17.sp, color = color)
+}
+
+// ── inputs ─────────────────────────────────────────────────────────────
+
+/**
+ * Discord-style text input. Keeps its own cursor state so the round-trip
+ * through the Rust engine never makes the cursor jump.
+ */
+@Composable
+fun DField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String?,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLength: Int? = null,
+    error: Issue? = null,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    monospace: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null,
+    /** Register this field for the editor's chat input bar. */
+    trackFocus: Boolean = true,
+    onDone: (() -> Unit)? = null,
+    /** Message / place this field belongs to. */
+    rich: RichTarget? = null,
+    /** Message-writing field: shows the media (left) and @ (right) tools. */
+    tools: Boolean = false,
+    secret: Boolean = false,
+) {
+    val dc = Dc.c
+    var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    LaunchedEffect(value) {
+        if (value != tfv.text) tfv = TextFieldValue(value, TextRange(value.length))
+    }
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val registry = if (trackFocus) LocalFieldRegistry.current else null
+    val richActions = LocalRichActions.current
+    val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val myId = remember { ++fieldIds }
+    val active = remember(rich, label) {
+        ActiveField(
+            id = myId, label = label, rich = rich,
+            text = { tfv.text },
+            insert = { t ->
+                val sel = tfv.selection
+                val start = sel.min.coerceIn(0, tfv.text.length)
+                val end = sel.max.coerceIn(0, tfv.text.length)
+                val next = tfv.text.replaceRange(start, end, t)
+                tfv = TextFieldValue(next, TextRange(start + t.length))
+                latestOnChange(next)
+            },
+            focus = { runCatching { focusRequester.requestFocus() } },
+        )
+    }
+    DisposableEffect(registry) {
+        onDispose { if (registry?.active?.id == myId) registry.active = null }
+    }
+    val count = remember(tfv.text) { tfv.text.discordLength() }
+    val over = maxLength != null && count > maxLength
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (label != null || maxLength != null) {
+            FieldLabel(label ?: "") {
+                if (maxLength != null && (count > maxLength * 0.7 || over)) {
+                    Text(
+                        "$count/$maxLength", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (over) dc.danger else dc.muted,
+                    )
+                }
+            }
+        }
+        val isErr = error?.severity == Severity.ERROR
+        BasicTextField(
+            value = tfv,
+            onValueChange = { nv ->
+                val changed = nv.text != tfv.text
+                tfv = nv
+                if (changed) onValueChange(nv.text)
+            },
+            modifier = Modifier
+                .focusProperties { canFocus = UserInput.started }
+                .focusRequester(focusRequester)
+                .onFocusChanged { f ->
+                    if (registry == null) return@onFocusChanged
+                    if (f.isFocused) {
+                        registry.active = active
+                        registry.last = active
+                    } else if (registry.active?.id == myId) {
+                        registry.active = null
+                    }
+                },
+            singleLine = singleLine,
+            minLines = minLines,
+            maxLines = if (singleLine) 1 else 30,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = keyboardType,
+                imeAction = if (onDone != null) androidx.compose.ui.text.input.ImeAction.Done else androidx.compose.ui.text.input.ImeAction.Default,
+            ),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone?.invoke() }),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                color = dc.text,
+                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                fontSize = if (monospace) 13.sp else 16.sp,
+            ),
+            cursorBrush = SolidColor(dc.brand),
+            visualTransformation = if (secret) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            decorationBox = { inner ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(Shapes.md)
+                        .background(dc.input)
+                        .border(1.dp, if (isErr || over) dc.danger else dc.border, Shapes.md),
+                ) {
+                    if (tools && rich != null && richActions != null) {
+                        // Media tool top-left, mention tool top-right, inside the input
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            InputTool(Icons.Rounded.PermMedia, "Importer un fichier ou un média") { richActions.openImport(active) }
+                            Spacer(Modifier.weight(1f))
+                            InputTool(Icons.Rounded.AlternateEmail, "Mentionner") { richActions.openMentions(active) }
+                        }
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = if (tools) 8.dp else 12.dp)
+                            .then(if (tools) Modifier.padding(bottom = 4.dp) else Modifier),
+                        verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+                    ) {
+                        if (leading != null) {
+                            leading(); Spacer(Modifier.width(8.dp))
+                        }
+                        Box(Modifier.weight(1f)) {
+                            if (tfv.text.isEmpty() && placeholder != null) {
+                                Text(placeholder, color = dc.muted, fontSize = 16.sp, maxLines = if (singleLine) 1 else 3)
+                            }
+                            inner()
+                        }
+                        if (trailing != null) {
+                            Spacer(Modifier.width(4.dp)); trailing()
+                        }
+                    }
+                }
+            },
+        )
+        if (error != null) {
+            Text(error.message, fontSize = 13.sp, lineHeight = 16.sp, color = if (isErr) dc.danger else dc.warning)
+        }
+    }
+}
+
+@Composable
+private fun InputTool(icon: ImageVector, description: String, onClick: () -> Unit) {
+    val dc = Dc.c
+    Box(
+        Modifier.size(34.dp).clip(Shapes.sm).background(dc.bgTertiary.copy(alpha = 0.55f)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, description, tint = dc.interactive, modifier = Modifier.size(19.dp)) }
+}
+
+/** A [DField] bound to a JSON Pointer of the document. */
+@Composable
+fun PathField(
+    vm: AppViewModel,
+    path: String,
+    value: String?,
+    label: String?,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLength: Int? = null,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    trailing: (@Composable () -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null,
+    tools: Boolean = false,
+) {
+    DField(
+        rich = Regex("^/messages/(\\d+)/").find(path)?.let { RichTarget(it.groupValues[1].toInt(), path) },
+        tools = tools,
+        value = value ?: "",
+        onValueChange = { vm.setText(path, it) },
+        label = label,
+        modifier = modifier,
+        placeholder = placeholder,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLength = maxLength,
+        error = issueAt(path),
+        keyboardType = keyboardType,
+        trailing = trailing,
+        leading = leading,
+    )
+}
+
+@Composable
+fun DSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subtitle: String? = null, enabled: Boolean = true) {
+    val dc = Dc.c
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(Shapes.sm)
+            .clickable(enabled = enabled) { onChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (enabled) dc.header else dc.muted)
+            if (subtitle != null) Hint(subtitle)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = dc.brand,
+                checkedThumbColor = Color.White,
+                checkedBorderColor = dc.brand,
+                uncheckedTrackColor = dc.btnSecondary,
+                uncheckedThumbColor = Color.White,
+                uncheckedBorderColor = dc.btnSecondary,
+            ),
+        )
+    }
+}
+
+/** Discord-style slider: round white thumb, rounded track (optional gradient). */
+@Composable
+fun DSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    trackBrush: androidx.compose.ui.graphics.Brush? = null,
+) {
+    val dc = Dc.c
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        valueRange = valueRange,
+        thumb = {
+            Box(
+                Modifier.size(22.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(Color.White),
+            )
+        },
+        track = { st ->
+            val span = (st.valueRange.endInclusive - st.valueRange.start).takeIf { it > 0f } ?: 1f
+            val frac = ((st.value - st.valueRange.start) / span).coerceIn(0f, 1f)
+            Box(
+                Modifier.fillMaxWidth().height(8.dp).clip(CircleShape)
+                    .then(if (trackBrush != null) Modifier.background(trackBrush) else Modifier.background(dc.btnSecondary)),
+            ) {
+                if (trackBrush == null) Box(Modifier.fillMaxWidth(frac).fillMaxHeight().clip(CircleShape).background(dc.brand))
+            }
+        },
+    )
+}
+
+/** Pill chips (single choice). */
+@Composable
+fun <T> Segmented(
+    options: List<Pair<T, String>>,
+    selected: T?,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    colorFor: ((T) -> Color)? = null,
+) {
+    val dc = Dc.c
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((value, label) in options) {
+            val sel = value == selected
+            val active = colorFor?.invoke(value) ?: dc.brand
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(if (sel) active else dc.btnSecondary)
+                    .clickable { onSelect(value) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(label, color = if (sel) Color.White else dc.header, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+fun <T> DSelect(
+    label: String?,
+    options: List<Pair<T, String>>,
+    selected: T?,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "Choisir…",
+) {
+    val dc = Dc.c
+    var open by remember { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (label != null) FieldLabel(label)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(Shapes.md)
+                .background(dc.input)
+                .border(1.dp, dc.border, Shapes.md)
+                .clickable { open = true }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val text = options.firstOrNull { it.first == selected }?.second
+            Text(text ?: placeholder, color = if (text == null) dc.muted else dc.text, fontSize = 16.sp, modifier = Modifier.weight(1f), maxLines = 1)
+            Icon(Icons.Rounded.UnfoldMore, null, tint = dc.interactive)
+        }
+    }
+    DMenu(open, { open = false }, title = label) {
+        options.forEachIndexed { i, (v, l) ->
+            if (i > 0) MenuDivider()
+            DMenuItem(l, if (v == selected) Icons.Rounded.Check else null, { open = false; onSelect(v) })
+        }
+    }
+}
+
+/** People are circles. */
+@Composable
+fun Avatar(url: String?, size: Dp, modifier: Modifier = Modifier) {
+    AsyncImage(
+        model = url?.takeIf { it.isNotBlank() } ?: "https://cdn.discordapp.com/embed/avatars/0.png",
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier.size(size).clip(CircleShape).background(Dc.c.bgTertiary),
+    )
+}
+
+/** Things (servers, apps, files) are squircles. */
+@Composable
+fun ThingIcon(icon: ImageVector, size: Dp = 40.dp, background: Color = Dc.c.brand, tint: Color = Color.White) {
+    Box(Modifier.size(size).clip(SquircleShape(size * 0.3f)).background(background), contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(size * 0.55f))
+    }
+}
+
+@Composable
+fun DDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    confirmText: String? = null,
+    onConfirm: (() -> Unit)? = null,
+    confirmEnabled: Boolean = true,
+    confirmKind: BtnKind = BtnKind.BRAND,
+    dismissText: String = "Annuler",
+    loading: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dc = Dc.c
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = dc.bgFloating,
+        titleContentColor = dc.header,
+        textContentColor = dc.text,
+        shape = Shapes.xl,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+        },
+        confirmButton = {
+            if (confirmText != null && onConfirm != null) {
+                DButton(confirmText, onConfirm, kind = confirmKind, enabled = confirmEnabled, loading = loading)
+            }
+        },
+        dismissButton = { DButton(dismissText, onDismiss, kind = BtnKind.SECONDARY) },
+    )
+}
+
+@Composable
+fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirm: String = "Confirmer",
+    danger: Boolean = true,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    DDialog(
+        title = title, onDismiss = onDismiss, confirmText = confirm,
+        onConfirm = { onConfirm(); onDismiss() },
+        confirmKind = if (danger) BtnKind.DANGER else BtnKind.BRAND,
+    ) { Text(text, fontSize = 16.sp) }
+}
+
+@Composable
+fun SectionTitle(text: String, modifier: Modifier = Modifier, trailing: @Composable RowScope.() -> Unit = {}) {
+    Row(modifier.fillMaxWidth().padding(top = 6.dp, start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Dc.c.muted, modifier = Modifier.weight(1f))
+        trailing()
+    }
+}
+
+@Composable
+fun AddRow(content: @Composable FlowRowScope.() -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content,
+    )
+}
+
+/** Grouped settings list (Discord mobile "You" tab style). */
+@Composable
+fun SettingsGroup(title: String?, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        if (title != null) SectionTitle(title, Modifier.padding(bottom = 8.dp, start = 4.dp))
+        Column(Modifier.fillMaxWidth().clip(Shapes.lg).background(Dc.c.bgSecondary), content = content)
+    }
+}
+
+@Composable
+fun SettingsRow(
+    title: String,
+    icon: ImageVector? = null,
+    subtitle: String? = null,
+    value: String? = null,
+    danger: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val dc = Dc.c
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(icon, null, tint = if (danger) dc.danger else dc.interactive, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(14.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, color = if (danger) dc.danger else dc.header, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            if (subtitle != null) Hint(subtitle)
+        }
+        if (value != null) Text(value, color = dc.muted, fontSize = 15.sp)
+        if (trailing != null) trailing()
+        else if (onClick != null) Icon(Icons.Rounded.ChevronRight, null, tint = dc.interactive)
+    }
+}

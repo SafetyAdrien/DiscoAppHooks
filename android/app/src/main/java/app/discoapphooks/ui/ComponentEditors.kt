@@ -1,0 +1,416 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
+package app.discoapphooks.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import app.discoapphooks.*
+import app.discoapphooks.ui.theme.Dc
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+private fun typeInfo(t: Int?): Pair<String, ImageVector> = when (t) {
+    CT.CONTAINER -> "Conteneur" to Icons.Rounded.Dashboard
+    CT.TEXT_DISPLAY -> "Texte" to Icons.Rounded.TextFields
+    CT.SECTION -> "Section" to Icons.Rounded.ViewAgenda
+    CT.MEDIA_GALLERY -> "Galerie" to Icons.Rounded.PhotoLibrary
+    CT.SEPARATOR -> "Séparateur" to Icons.Rounded.HorizontalRule
+    CT.FILE -> "Fichier" to Icons.AutoMirrored.Rounded.InsertDriveFile
+    CT.ACTION_ROW -> "Rangée d'actions" to Icons.Rounded.SmartButton
+    else -> "Composant $t" to Icons.Rounded.Widgets
+}
+
+private fun summary(c: JsonObject): String? = when (c.int("type")) {
+    CT.TEXT_DISPLAY -> c.str("content")?.lineSequence()?.firstOrNull()
+    CT.SECTION -> c.arr("components").firstOrNull()?.str("content")?.lineSequence()?.firstOrNull()
+    CT.CONTAINER -> "${c.arr("components").size} élément(s)"
+    CT.MEDIA_GALLERY -> "${c.arr("items").size} média(s)"
+    CT.FILE -> c.child("file")?.str("url")?.removePrefix("attachment://")
+    CT.ACTION_ROW -> c.arr("components").joinToString { it.str("label") ?: it.str("placeholder") ?: "menu" }
+    CT.SEPARATOR -> if (c.bool("divider") == false) "Espace" else "Ligne"
+    else -> null
+}
+
+// ── V1: action rows only ───────────────────────────────────────────────
+
+@Composable
+fun ActionRowsV1Section(vm: AppViewModel, d: String, data: JsonObject) {
+    val rows = data.arr("components")
+    val max = vm.limits.v1Rows.toInt()
+    SectionTitle("Composants · ${rows.size}/$max rangées")
+    ReorderBoxes(rows, { it.key }, "$d/components", vm) { i, r, handle, dragging ->
+        ActionRowEditor(vm, "$d/components", i, r, rows.size, data, null, handle, dragging)
+    }
+    AddRow {
+        DButton("Rangée de boutons", { vm.insertTemplate("$d/components", "action_row") }, icon = Icons.Rounded.Add, kind = BtnKind.SECONDARY, small = true, enabled = rows.size < max)
+        DButton("Menu déroulant", { vm.insertTemplate("$d/components", "select_row") }, icon = Icons.Rounded.Add, kind = BtnKind.SECONDARY, small = true, enabled = rows.size < max)
+    }
+}
+
+// ── V2: component tree ─────────────────────────────────────────────────
+
+@Composable
+fun ComponentsV2Section(vm: AppViewModel, d: String, data: JsonObject) {
+    val items = data.arr("components")
+    val total = remember(items) { uniffi.discohook_core.countComponents(JsonArray(items).toString()).toInt() }
+    SectionTitle("Components V2 · $total/${vm.limits.v2TotalComponents}")
+    ComponentList(vm, "$d/components", items, data, parent = null)
+}
+
+private data class ParentContainer(val arrayPath: String, val index: Int)
+
+@Composable
+private fun ComponentList(vm: AppViewModel, arrPath: String, items: List<JsonObject>, data: JsonObject, parent: ParentContainer?) {
+    ReorderBoxes(items, { it.key }, arrPath, vm) { i, c, handle, dragging ->
+        ComponentItem(vm, arrPath, i, c, items, data, parent, handle, dragging)
+    }
+    AddComponentMenu(vm, arrPath, inContainer = parent != null)
+}
+
+@Composable
+private fun AddComponentMenu(vm: AppViewModel, arrPath: String, inContainer: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        DButton(
+            if (inContainer) "Ajouter dans le conteneur" else "Ajouter un composant", { open = true },
+            icon = Icons.Rounded.Add, kind = if (inContainer) BtnKind.GHOST else BtnKind.SECONDARY,
+            small = inContainer, modifier = if (inContainer) Modifier else Modifier.fillMaxWidth(),
+        )
+        DMenu(open, { open = false }, containerColor = Dc.c.bgFloating) {
+            val entries = buildList {
+                if (!inContainer) add(Triple("Conteneur", Icons.Rounded.Dashboard, "container"))
+                add(Triple("Texte", Icons.Rounded.TextFields, "text_display"))
+                add(Triple("Section (texte + accessoire)", Icons.Rounded.ViewAgenda, "section"))
+                add(Triple("Galerie de médias", Icons.Rounded.PhotoLibrary, "media_gallery"))
+                add(Triple("Séparateur", Icons.Rounded.HorizontalRule, "separator"))
+                add(Triple("Fichier", Icons.AutoMirrored.Rounded.InsertDriveFile, "file"))
+                add(Triple("Rangée de boutons", Icons.Rounded.SmartButton, "action_row"))
+                add(Triple("Menu déroulant", Icons.AutoMirrored.Rounded.List, "select_row"))
+            }
+            for ((label, icon, kind) in entries) {
+                DMenuItem(label, icon, { open = false; vm.insertTemplate(arrPath, kind) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComponentItem(
+    vm: AppViewModel, arrPath: String, i: Int, c: JsonObject, siblings: List<JsonObject>, data: JsonObject, parent: ParentContainer?,
+    handle: Modifier? = null, dragging: Boolean = false,
+) {
+    val dc = Dc.c
+    val p = "$arrPath/$i"
+    val type = c.int("type")
+    if (type == CT.ACTION_ROW) {
+        ActionRowEditor(vm, arrPath, i, c, siblings.size, data, parent, handle, dragging)
+        return
+    }
+    val (label, icon) = typeInfo(type)
+    val accent = if (type == CT.CONTAINER) c.long("accent_color")?.let { Color(0xFF000000 or it) } else null
+    DBox(
+        c.key, label, subtitle = summary(c), icon = icon, accent = accent, issuePath = p,
+        dragHandle = handle, dragging = dragging,
+        actions = {
+            ItemActions(i, siblings.size, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }) { dismiss ->
+                MoveMenuEntries(vm, arrPath, i, c, siblings, parent, dismiss)
+            }
+        },
+    ) {
+        when (type) {
+            CT.TEXT_DISPLAY -> PathField(
+                vm, "$p/content", c.str("content"), "Texte (markdown)", singleLine = false, minLines = 3,
+                maxLength = vm.limits.v2TotalText.toInt(), tools = true,
+            )
+            CT.CONTAINER -> {
+                ColorField("Couleur d'accent", c.long("accent_color")) { vm.setNumber("$p/accent_color", it) }
+                DSwitch("Spoiler", c.bool("spoiler") == true, { vm.setBool("$p/spoiler", it) }, subtitle = "Floute tout le conteneur")
+                ComponentList(vm, "$p/components", c.arr("components"), data, ParentContainer(arrPath, i))
+            }
+            CT.SECTION -> SectionEditor(vm, p, c, data)
+            CT.MEDIA_GALLERY -> GalleryEditor(vm, p, c, data)
+            CT.SEPARATOR -> {
+                DSwitch("Ligne visible", c.bool("divider") != false, { vm.setBool("$p/divider", it) })
+                Segmented(listOf(1 to "Petit espace", 2 to "Grand espace"), c.int("spacing") ?: 1, { vm.setJson("$p/spacing", it.toString()) })
+            }
+            CT.FILE -> FileComponentEditor(vm, p, c, data)
+            else -> Hint("Ce type de composant n'est pas éditable ici : utilise l'éditeur JSON.", color = dc.warning)
+        }
+    }
+}
+
+/** Extra menu entries that move a component between nesting levels. */
+@Composable
+private fun MoveMenuEntries(
+    vm: AppViewModel, arrPath: String, i: Int, c: JsonObject, siblings: List<JsonObject>, parent: ParentContainer?, dismiss: () -> Unit,
+) {
+    val isContainer = c.int("type") == CT.CONTAINER
+    if (parent == null && !isContainer) {
+        DMenuItem("Envelopper dans un conteneur", Icons.Rounded.Dashboard, { dismiss(); vm.wrapInContainer("$arrPath/$i") })
+        if (siblings.getOrNull(i - 1)?.int("type") == CT.CONTAINER) {
+            DMenuItem("Entrer dans le conteneur au-dessus", Icons.AutoMirrored.Rounded.Login, {
+                dismiss(); vm.relocate("$arrPath/$i", "$arrPath/${i - 1}/components", -1)
+            })
+        }
+        if (siblings.getOrNull(i + 1)?.int("type") == CT.CONTAINER) {
+            DMenuItem("Entrer dans le conteneur en dessous", Icons.AutoMirrored.Rounded.Login, {
+                dismiss(); vm.relocate("$arrPath/$i", "$arrPath/${i + 1}/components", 0)
+            })
+        }
+    }
+    if (parent != null) {
+        DMenuItem("Sortir du conteneur", Icons.AutoMirrored.Rounded.Logout, {
+            dismiss(); vm.relocate("$arrPath/$i", parent.arrayPath, (parent.index + 1).toLong())
+        })
+    }
+}
+
+@Composable
+private fun SectionEditor(vm: AppViewModel, p: String, c: JsonObject, data: JsonObject) {
+    val texts = c.arr("components")
+    val max = vm.limits.sectionTexts.toInt()
+    texts.forEachIndexed { ti, t ->
+        key(t.key) {
+            val tp = "$p/components/$ti"
+            Row {
+                PathField(vm, "$tp/content", t.str("content"), "Texte ${ti + 1}", singleLine = false, minLines = 2, modifier = Modifier.weight(1f), tools = true)
+                Column {
+                    Spacer(Modifier.height(20.dp))
+                    IconAction(Icons.Rounded.Close, "Retirer ce texte", { vm.remove(tp) }, enabled = texts.size > 1, tint = Dc.c.danger)
+                }
+            }
+        }
+    }
+    if (texts.size < max) {
+        DButton("Ajouter un texte", { vm.insertTemplate("$p/components", "text_display") }, icon = Icons.Rounded.Add, kind = BtnKind.GHOST, small = true)
+    }
+    val acc = c.child("accessory")
+    SectionTitle("Accessoire")
+    Segmented(
+        listOf(CT.THUMBNAIL to "Miniature", CT.BUTTON to "Bouton"), acc?.int("type"),
+        { t -> if (t != acc?.int("type")) vm.setJson("$p/accessory", uniffi.discohook_core.templateJson(if (t == CT.THUMBNAIL) "thumbnail" else "button_link")) },
+    )
+    when (acc?.int("type")) {
+        CT.THUMBNAIL -> {
+            MediaUrlField(vm, "$p/accessory/media/url", acc.child("media")?.str("url"), "Image", data)
+            PathField(vm, "$p/accessory/description", acc.str("description"), "Description", placeholder = "Texte alternatif")
+            DSwitch("Spoiler", acc.bool("spoiler") == true, { vm.setBool("$p/accessory/spoiler", it) })
+        }
+        CT.BUTTON -> ButtonFields(vm, "$p/accessory", acc)
+        else -> Hint("Une section doit avoir un accessoire.", color = Dc.c.danger)
+    }
+}
+
+@Composable
+private fun GalleryEditor(vm: AppViewModel, p: String, c: JsonObject, data: JsonObject) {
+    val items = c.arr("items")
+    val max = vm.limits.galleryItems.toInt()
+    items.forEachIndexed { gi, item ->
+        key(item.key) {
+            val ip = "$p/items/$gi"
+            DBox(
+                item.key, "Média ${gi + 1}", subtitle = item.child("media")?.str("url"), icon = Icons.Rounded.Image, issuePath = ip,
+                initiallyOpen = item.child("media")?.str("url").isNullOrBlank(),
+                actions = { ItemActions(gi, items.size, { a, b -> vm.move("$p/items", a, b) }, { vm.remove(ip) }, { vm.duplicate(ip) }, items.size < max) },
+            ) {
+                MediaUrlField(vm, "$ip/media/url", item.child("media")?.str("url"), "URL", data)
+                PathField(vm, "$ip/description", item.str("description"), "Description", placeholder = "Texte alternatif")
+                DSwitch("Spoiler", item.bool("spoiler") == true, { vm.setBool("$ip/spoiler", it) })
+            }
+        }
+    }
+    DButton(
+        "Ajouter un média · ${items.size}/$max", { vm.insertTemplate("$p/items", "gallery_item") }, icon = Icons.Rounded.Add,
+        kind = BtnKind.GHOST, small = true, enabled = items.size < max,
+    )
+}
+
+@Composable
+private fun FileComponentEditor(vm: AppViewModel, p: String, c: JsonObject, data: JsonObject) {
+    val names = data.arr("_files").mapNotNull { it.str("filename") } + data.arr("attachments").mapNotNull { it.str("filename") }
+    val current = c.child("file")?.str("url")?.removePrefix("attachment://")
+    if (names.isEmpty()) {
+        Hint("Ajoute d'abord un fichier au message (section Fichiers).", color = Dc.c.warning)
+    }
+    DSelect("Fichier joint", names.map { it to it }, current, { vm.setText("$p/file/url", "attachment://$it") }, placeholder = "Choisir un fichier du message")
+    DSwitch("Spoiler", c.bool("spoiler") == true, { vm.setBool("$p/spoiler", it) })
+}
+
+// ── action rows, buttons, selects ──────────────────────────────────────
+
+@Composable
+fun ActionRowEditor(
+    vm: AppViewModel, arrPath: String, i: Int, row: JsonObject, count: Int, data: JsonObject, parent: Any?,
+    handle: Modifier? = null, dragging: Boolean = false,
+) {
+    val p = "$arrPath/$i"
+    val children = row.arr("components")
+    val hasSelect = children.any { CT.isSelect(it.int("type")) }
+    val max = vm.limits.rowWidth.toInt()
+    DBox(
+        row.key, if (hasSelect) "Menu déroulant" else "Rangée de boutons", subtitle = summary(row),
+        icon = if (hasSelect) Icons.AutoMirrored.Rounded.List else Icons.Rounded.SmartButton, issuePath = p,
+        dragHandle = handle, dragging = dragging,
+        actions = {
+            ItemActions(i, count, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }) { dismiss ->
+                if (parent is ParentContainer) {
+                    DMenuItem("Sortir du conteneur", Icons.AutoMirrored.Rounded.Logout, {
+                        dismiss(); vm.relocate(p, parent.arrayPath, (parent.index + 1).toLong())
+                    })
+                }
+            }
+        },
+    ) {
+        children.forEachIndexed { ci, child ->
+            key(child.key) {
+                val cp = "$p/components/$ci"
+                if (child.int("type") == CT.BUTTON) {
+                    DBox(
+                        child.key, child.str("label") ?: child.child("emoji")?.str("name") ?: "Bouton ${ci + 1}",
+                        subtitle = styleName(child.int("style")), icon = Icons.Rounded.SmartButton, issuePath = cp,
+                        initiallyOpen = false,
+                        actions = { ItemActions(ci, children.size, { a, b -> vm.move("$p/components", a, b) }, { vm.remove(cp) }, { vm.duplicate(cp) }, children.size < max) },
+                    ) { ButtonFields(vm, cp, child) }
+                } else {
+                    SelectFields(vm, cp, child)
+                }
+            }
+        }
+        if (!hasSelect) {
+            AddRow {
+                DButton("Bouton lien", { vm.insertTemplate("$p/components", "button_link") }, icon = Icons.Rounded.Link, kind = BtnKind.GHOST, small = true, enabled = children.size < max)
+                DButton("Bouton interactif", { vm.insertTemplate("$p/components", "button") }, icon = Icons.Rounded.TouchApp, kind = BtnKind.GHOST, small = true, enabled = children.size < max)
+            }
+        }
+    }
+}
+
+private fun styleName(style: Int?) = when (style) {
+    BS.PRIMARY -> "Primaire"; BS.SECONDARY -> "Secondaire"; BS.SUCCESS -> "Succès"; BS.DANGER -> "Danger"
+    BS.LINK -> "Lien"; BS.PREMIUM -> "Premium"; else -> "?"
+}
+
+private fun withStyle(b: JsonObject, style: Int): JsonObject {
+    var o = b.with("style" to jnum(style))
+    o = if (style == BS.LINK) {
+        o.without("custom_id", "sku_id").let { if (it.has("url")) it else it.with("url" to jstr("https://discord.com")) }
+    } else {
+        o.without("url", "sku_id").let { if (it.has("custom_id")) it else it.with("custom_id" to jstr("dah_" + System.nanoTime().toString(36))) }
+    }
+    return o
+}
+
+@Composable
+fun ButtonFields(vm: AppViewModel, p: String, b: JsonObject) {
+    val dc = Dc.c
+    val style = b.int("style") ?: BS.SECONDARY
+    Segmented(
+        listOf(BS.PRIMARY to "Primaire", BS.SECONDARY to "Secondaire", BS.SUCCESS to "Succès", BS.DANGER to "Danger", BS.LINK to "Lien"),
+        style, { vm.setObject(p, withStyle(b, it)) },
+        colorFor = { s -> when (s) { BS.PRIMARY -> dc.brand; BS.SUCCESS -> dc.btnSuccess; BS.DANGER -> dc.btnDanger; else -> dc.btnSecondary } },
+    )
+    PathField(vm, "$p/label", b.str("label"), "Libellé", maxLength = vm.limits.buttonLabel.toInt())
+    EmojiField(vm, "$p/emoji", b.child("emoji"))
+    if (style == BS.LINK) {
+        PathField(vm, "$p/url", b.str("url"), "URL", keyboardType = KeyboardType.Uri, placeholder = "https://…")
+    } else {
+        PathField(vm, "$p/custom_id", b.str("custom_id"), "Custom ID", maxLength = vm.limits.customId.toInt())
+        Hint("Nécessite un webhook créé par ton bot, qui recevra l'interaction.", color = dc.warning)
+    }
+    DSwitch("Désactivé", b.bool("disabled") == true, { vm.setBool("$p/disabled", it) })
+}
+
+/** Unicode emoji, `<:name:id>` / `<a:name:id>` or a bare id. */
+@Composable
+fun EmojiField(vm: AppViewModel, path: String, emoji: JsonObject?) {
+    val current = emoji?.let { e ->
+        e.str("id")?.let { id -> "<${if (e.bool("animated") == true) "a" else ""}:${e.str("name") ?: "_"}:$id>" } ?: e.str("name")
+    } ?: ""
+    DField(
+        current,
+        { text ->
+            val t = text.trim()
+            val custom = Regex("^<(a)?:(\\w+):(\\d+)>$").find(t)
+            when {
+                t.isEmpty() -> vm.remove(path)
+                custom != null -> vm.setObject(
+                    path,
+                    JsonObject(mapOf("id" to jstr(custom.groupValues[3]), "name" to jstr(custom.groupValues[2]), "animated" to jbool(custom.groupValues[1].isNotEmpty()))),
+                )
+                t.all { it.isDigit() } && t.length >= 15 -> vm.setObject(path, JsonObject(mapOf("id" to jstr(t))))
+                else -> vm.setObject(path, JsonObject(mapOf("name" to jstr(t))))
+            }
+        },
+        "Emoji", placeholder = "😀 ou <:nom:id>", error = issueAt(path),
+        leading = emoji?.let { { EmojiView(it, 20.dp) } },
+    )
+}
+
+private val selectKinds = listOf(
+    CT.STRING_SELECT to "Texte", CT.USER_SELECT to "Utilisateurs", CT.ROLE_SELECT to "Rôles",
+    CT.MENTIONABLE_SELECT to "Mentionnables", CT.CHANNEL_SELECT to "Salons",
+)
+
+@Composable
+private fun SelectFields(vm: AppViewModel, p: String, s: JsonObject) {
+    val type = s.int("type")
+    Segmented(selectKinds, type, { t ->
+        if (t != type) {
+            var o = s.with("type" to jnum(t)).without("default_values")
+            o = if (t == CT.STRING_SELECT) {
+                if (o.arr("options").isEmpty()) o.with("options" to JsonArray(listOf(JsonObject(mapOf("label" to jstr("Option 1"), "value" to jstr("option_1")))))) else o
+            } else o.without("options")
+            vm.setObject(p, o)
+        }
+    })
+    PathField(vm, "$p/custom_id", s.str("custom_id"), "Custom ID", maxLength = vm.limits.customId.toInt())
+    PathField(vm, "$p/placeholder", s.str("placeholder"), "Texte indicatif", maxLength = vm.limits.selectPlaceholder.toInt())
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        NumberField(vm, "$p/min_values", s.long("min_values"), "Min", Modifier.weight(1f))
+        NumberField(vm, "$p/max_values", s.long("max_values"), "Max", Modifier.weight(1f))
+    }
+    DSwitch("Désactivé", s.bool("disabled") == true, { vm.setBool("$p/disabled", it) })
+    if (type == CT.STRING_SELECT) {
+        val options = s.arr("options")
+        val max = vm.limits.selectOptions.toInt()
+        SectionTitle("Options · ${options.size}/$max")
+        options.forEachIndexed { oi, o ->
+            key(o.key) {
+                val op = "$p/options/$oi"
+                DBox(
+                    o.key, o.str("label") ?: "Option ${oi + 1}", subtitle = o.str("value"), issuePath = op, initiallyOpen = false,
+                    actions = { ItemActions(oi, options.size, { a, b -> vm.move("$p/options", a, b) }, { vm.remove(op) }, { vm.duplicate(op) }, options.size < max) },
+                ) {
+                    PathField(vm, "$op/label", o.str("label"), "Libellé", maxLength = vm.limits.optionText.toInt())
+                    PathField(vm, "$op/value", o.str("value"), "Valeur", maxLength = vm.limits.optionText.toInt())
+                    PathField(vm, "$op/description", o.str("description"), "Description", maxLength = vm.limits.optionText.toInt())
+                    EmojiField(vm, "$op/emoji", o.child("emoji"))
+                    DSwitch("Sélectionnée par défaut", o.bool("default") == true, { vm.setBool("$op/default", it) })
+                }
+            }
+        }
+        DButton("Ajouter une option", { vm.insertTemplate("$p/options", "select_option") }, icon = Icons.Rounded.Add, kind = BtnKind.GHOST, small = true, enabled = options.size < max)
+    }
+    Hint("Les menus nécessitent un webhook créé par ton bot.", color = Dc.c.warning)
+}
+
+@Composable
+private fun NumberField(vm: AppViewModel, path: String, value: Long?, label: String, modifier: Modifier) {
+    DField(
+        value?.toString() ?: "",
+        { t -> vm.setNumber(path, t.filter(Char::isDigit).take(2).toLongOrNull()) },
+        label, modifier = modifier, keyboardType = KeyboardType.Number, placeholder = "1", error = issueAt(path),
+    )
+}

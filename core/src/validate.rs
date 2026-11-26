@@ -1,0 +1,539 @@
+//! Checks a document against Discord's API limits so problems are shown in
+//! the editor *before* Discord rejects the request.
+
+use crate::util::{
+    button_style as bs, char_len, component_type as ct, get_arr, get_str, get_u64, is_valid_link_url,
+    is_valid_media_url, MESSAGE_FLAG_IS_COMPONENTS_V2,
+};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Issue {
+    /// JSON Pointer of the offending value (or of its closest container).
+    pub path: String,
+    pub severity: Severity,
+    pub message: String,
+}
+
+pub mod limits {
+    pub const MESSAGES: usize = 10;
+    pub const CONTENT: usize = 2000;
+    pub const USERNAME: usize = 80;
+    pub const THREAD_NAME: usize = 100;
+    pub const EMBEDS: usize = 10;
+    pub const EMBED_TITLE: usize = 256;
+    pub const EMBED_DESCRIPTION: usize = 4096;
+    pub const EMBED_FIELDS: usize = 25;
+    pub const FIELD_NAME: usize = 256;
+    pub const FIELD_VALUE: usize = 1024;
+    pub const FOOTER_TEXT: usize = 2048;
+    pub const AUTHOR_NAME: usize = 256;
+    pub const EMBED_TOTAL: usize = 6000;
+    pub const V1_ROWS: usize = 5;
+    pub const ROW_WIDTH: usize = 5;
+    pub const BUTTON_LABEL: usize = 80;
+    pub const CUSTOM_ID: usize = 100;
+    pub const SELECT_OPTIONS: usize = 25;
+    pub const SELECT_PLACEHOLDER: usize = 150;
+    pub const OPTION_TEXT: usize = 100;
+    pub const GALLERY_ITEMS: usize = 10;
+    pub const SECTION_TEXTS: usize = 3;
+    pub const V2_TOTAL_COMPONENTS: usize = 40;
+    pub const V2_TOTAL_TEXT: usize = 4000;
+    pub const MEDIA_DESCRIPTION: usize = 1024;
+    pub const ATTACHMENTS: usize = 10;
+}
+use limits as L;
+
+struct Ctx<'a> {
+    issues: &'a mut Vec<Issue>,
+    application_owned: bool,
+}
+
+impl Ctx<'_> {
+    fn err(&mut self, path: impl Into<String>, msg: impl Into<String>) {
+        self.issues.push(Issue { path: path.into(), severity: Severity::Error, message: msg.into() });
+    }
+    fn warn(&mut self, path: impl Into<String>, msg: impl Into<String>) {
+        self.issues.push(Issue { path: path.into(), severity: Severity::Warning, message: msg.into() });
+    }
+    fn max_len(&mut self, path: String, value: Option<&str>, max: usize, label: &str) -> usize {
+        let n = value.map(char_len).unwrap_or(0);
+        if n > max {
+            self.err(path, format!("{label} : {n}/{max} caractères"));
+        }
+        n
+    }
+}
+
+pub fn is_components_v2(data: &Value) -> bool {
+    get_u64(data, "flags").unwrap_or(0) & MESSAGE_FLAG_IS_COMPONENTS_V2 != 0
+}
+
+/// `application_owned`: whether all selected targets are webhooks created by
+/// an application (only those can send interactive components).
+pub fn validate_document(doc: &Value, application_owned: bool) -> Vec<Issue> {
+    let mut issues = vec![];
+    let mut cx = Ctx { issues: &mut issues, application_owned };
+    let messages = get_arr(doc, "messages");
+    if messages.len() > L::MESSAGES {
+        cx.err("/messages", format!("Maximum {} messages", L::MESSAGES));
+    }
+    for (i, m) in messages.iter().enumerate() {
+        validate_message(&mut cx, &format!("/messages/{i}"), m);
+    }
+    issues
+}
+
+fn validate_message(cx: &mut Ctx, base: &str, msg: &Value) {
+    let data = &msg["data"];
+    let d = format!("{base}/data");
+    let v2 = is_components_v2(data);
+
+    if let Some(r) = get_str(msg, "reference") {
+        if crate::webhook::parse_message_ref(r).is_none() {
+            cx.err(format!("{base}/reference"), "Lien de message invalide");
+        }
+    }
+    if let Some(t) = get_str(msg, "thread_id") {
+        if !crate::util::is_snowflake(t) {
+            cx.err(format!("{base}/thread_id"), "ID de fil invalide");
+        }
+    }
+
+    let username = get_str(data, "username");
+    cx.max_len(format!("{d}/username"), username, L::USERNAME, "Nom d'utilisateur");
+    if let Some(name) = username {
+        let lower = name.to_lowercase();
+        if lower.contains("discord") || lower.contains("clyde") {
+            cx.err(format!("{d}/username"), "Le nom ne peut pas contenir « discord » ni « clyde »");
+        }
+    }
+    if let Some(url) = get_str(data, "avatar_url") {
+        if !is_valid_media_url(url, false) {
+            cx.err(format!("{d}/avatar_url"), "URL d'avatar invalide");
+        }
+    }
+    if let Some(tn) = get_str(data, "thread_name") {
+        cx.max_len(format!("{d}/thread_name"), Some(tn), L::THREAD_NAME, "Titre du post");
+        if msg.get("reference").is_some() {
+            cx.warn(format!("{d}/thread_name"), "Le titre du post est ignoré lors d'une modification");
+        }
+    }
+
+    let files = get_arr(data, "_files").len() + get_arr(data, "attachments").len();
+    if files > L::ATTACHMENTS {
+        cx.err(format!("{d}/_files"), format!("Maximum {} fichiers", L::ATTACHMENTS));
+    }
+
+    let content = get_str(data, "content").filter(|s| !s.trim().is_empty());
+    let embeds = get_arr(data, "embeds");
+    let components = get_arr(data, "components");
+
+    if v2 {
+        if content.is_some() {
+            cx.err(format!("{d}/content"), "Un message à composants (V2) ne peut pas avoir de contenu classique");
+        }
+        if !embeds.is_empty() {
+            cx.err(format!("{d}/embeds"), "Un message à composants (V2) ne peut pas avoir d'embeds");
+        }
+        if components.is_empty() && files == 0 {
+            cx.err(format!("{d}/components"), "Le message est vide : ajoute au moins un composant");
+        }
+        let mut total = 0usize;
+        let mut text = 0usize;
+        for (i, c) in components.iter().enumerate() {
+            validate_component(cx, &format!("{d}/components/{i}"), c, true, None, &mut total, &mut text);
+        }
+        if total > L::V2_TOTAL_COMPONENTS {
+            cx.err(format!("{d}/components"), format!("{total}/{} composants au total", L::V2_TOTAL_COMPONENTS));
+        }
+        if text > L::V2_TOTAL_TEXT {
+            cx.err(format!("{d}/components"), format!("Texte total : {text}/{} caractères", L::V2_TOTAL_TEXT));
+        }
+    } else {
+        cx.max_len(format!("{d}/content"), content, L::CONTENT, "Contenu");
+        if content.is_none() && embeds.is_empty() && components.is_empty() && files == 0 {
+            cx.err(format!("{d}/content"), "Le message est vide");
+        }
+        if embeds.len() > L::EMBEDS {
+            cx.err(format!("{d}/embeds"), format!("Maximum {} embeds", L::EMBEDS));
+        }
+        let mut total = 0;
+        for (i, e) in embeds.iter().enumerate() {
+            total += validate_embed(cx, &format!("{d}/embeds/{i}"), e);
+        }
+        if total > L::EMBED_TOTAL {
+            cx.err(format!("{d}/embeds"), format!("Total des embeds : {total}/{} caractères", L::EMBED_TOTAL));
+        }
+        if components.len() > L::V1_ROWS {
+            cx.err(format!("{d}/components"), format!("Maximum {} rangées d'actions", L::V1_ROWS));
+        }
+        let (mut t, mut x) = (0, 0);
+        for (i, c) in components.iter().enumerate() {
+            let p = format!("{d}/components/{i}");
+            if get_u64(c, "type") != Some(ct::ACTION_ROW) {
+                cx.err(&p, "Sans Components V2, seules les rangées d'actions sont permises");
+                continue;
+            }
+            validate_component(cx, &p, c, false, None, &mut t, &mut x);
+        }
+    }
+}
+
+fn validate_embed(cx: &mut Ctx, p: &str, e: &Value) -> usize {
+    let mut total = 0;
+    total += cx.max_len(format!("{p}/title"), get_str(e, "title"), L::EMBED_TITLE, "Titre");
+    total += cx.max_len(format!("{p}/description"), get_str(e, "description"), L::EMBED_DESCRIPTION, "Description");
+    if let Some(author) = e.get("author") {
+        let name = get_str(author, "name");
+        if name.map(str::is_empty).unwrap_or(true) {
+            cx.err(format!("{p}/author/name"), "L'auteur doit avoir un nom");
+        }
+        total += cx.max_len(format!("{p}/author/name"), name, L::AUTHOR_NAME, "Nom de l'auteur");
+        check_url(cx, &format!("{p}/author/url"), get_str(author, "url"), false, true);
+        check_url(cx, &format!("{p}/author/icon_url"), get_str(author, "icon_url"), true, false);
+    }
+    if let Some(footer) = e.get("footer") {
+        let text = get_str(footer, "text");
+        if text.map(str::is_empty).unwrap_or(true) {
+            cx.err(format!("{p}/footer/text"), "Le pied de page doit avoir un texte");
+        }
+        total += cx.max_len(format!("{p}/footer/text"), text, L::FOOTER_TEXT, "Pied de page");
+        check_url(cx, &format!("{p}/footer/icon_url"), get_str(footer, "icon_url"), true, false);
+    }
+    check_url(cx, &format!("{p}/url"), get_str(e, "url"), false, true);
+    for key in ["image", "thumbnail"] {
+        if let Some(m) = e.get(key) {
+            match get_str(m, "url") {
+                Some(u) => check_url(cx, &format!("{p}/{key}/url"), Some(u), true, false),
+                None => cx.err(format!("{p}/{key}/url"), "URL requise"),
+            }
+        }
+    }
+    if let Some(c) = e.get("color") {
+        if !c.is_null() && c.as_u64().map(|c| c > 0xFF_FF_FF).unwrap_or(true) {
+            cx.err(format!("{p}/color"), "Couleur invalide");
+        }
+    }
+    if let Some(ts) = get_str(e, "timestamp") {
+        if !looks_like_iso8601(ts) {
+            cx.err(format!("{p}/timestamp"), "Horodatage invalide (ISO 8601 attendu)");
+        }
+    }
+    let fields = get_arr(e, "fields");
+    if fields.len() > L::EMBED_FIELDS {
+        cx.err(format!("{p}/fields"), format!("Maximum {} champs", L::EMBED_FIELDS));
+    }
+    for (i, f) in fields.iter().enumerate() {
+        let fp = format!("{p}/fields/{i}");
+        let name = get_str(f, "name").unwrap_or("");
+        let value = get_str(f, "value").unwrap_or("");
+        if name.trim().is_empty() {
+            cx.err(format!("{fp}/name"), "Le nom du champ est requis");
+        }
+        if value.trim().is_empty() {
+            cx.err(format!("{fp}/value"), "La valeur du champ est requise");
+        }
+        total += cx.max_len(format!("{fp}/name"), Some(name), L::FIELD_NAME, "Nom du champ");
+        total += cx.max_len(format!("{fp}/value"), Some(value), L::FIELD_VALUE, "Valeur du champ");
+    }
+    let has_anything = ["title", "description", "author", "footer", "image", "thumbnail", "url"]
+        .iter()
+        .any(|k| e.get(*k).is_some())
+        || !fields.is_empty();
+    if !has_anything {
+        cx.err(p.to_string(), "Embed vide : ajoute au moins un titre, une description, un champ ou une image");
+    }
+    total
+}
+
+fn looks_like_iso8601(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 10 && b[4] == b'-' && b[7] == b'-' && b[..4].iter().all(u8::is_ascii_digit)
+}
+
+fn check_url(cx: &mut Ctx, path: &str, url: Option<&str>, media: bool, link: bool) {
+    let Some(u) = url else { return };
+    let ok = if link { is_valid_link_url(u) } else { is_valid_media_url(u, media) };
+    if !ok {
+        cx.err(path, "URL invalide (http:// ou https:// attendu)");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_component(
+    cx: &mut Ctx,
+    p: &str,
+    c: &Value,
+    v2: bool,
+    parent: Option<u64>,
+    total: &mut usize,
+    text: &mut usize,
+) {
+    *total += 1;
+    let Some(t) = get_u64(c, "type") else {
+        cx.err(p, "Composant sans type");
+        return;
+    };
+    match t {
+        ct::ACTION_ROW => {
+            let children = get_arr(c, "components");
+            if children.is_empty() {
+                cx.err(p, "Rangée d'actions vide");
+            }
+            let selects = children.iter().filter(|x| get_u64(x, "type").map(ct::is_select).unwrap_or(false)).count();
+            if selects > 0 && children.len() > 1 {
+                cx.err(p, "Un menu déroulant doit être seul dans sa rangée");
+            }
+            if children.len() > L::ROW_WIDTH {
+                cx.err(p, format!("Maximum {} boutons par rangée", L::ROW_WIDTH));
+            }
+            for (i, child) in children.iter().enumerate() {
+                validate_component(cx, &format!("{p}/components/{i}"), child, v2, Some(t), total, text);
+            }
+        }
+        ct::BUTTON => validate_button(cx, p, c),
+        t if ct::is_select(t) => validate_select(cx, p, c, t),
+        ct::TEXT_DISPLAY => {
+            let content = get_str(c, "content").unwrap_or("");
+            if content.trim().is_empty() {
+                cx.err(format!("{p}/content"), "Texte vide");
+            }
+            *text += char_len(content);
+            if !v2 {
+                cx.err(p, "Le texte nécessite Components V2");
+            }
+        }
+        ct::SECTION => {
+            let texts = get_arr(c, "components");
+            if texts.is_empty() || texts.len() > L::SECTION_TEXTS {
+                cx.err(p, format!("Une section contient de 1 à {} textes", L::SECTION_TEXTS));
+            }
+            for (i, child) in texts.iter().enumerate() {
+                let cp = format!("{p}/components/{i}");
+                if get_u64(child, "type") != Some(ct::TEXT_DISPLAY) {
+                    cx.err(&cp, "Une section ne contient que des textes");
+                }
+                validate_component(cx, &cp, child, v2, Some(t), total, text);
+            }
+            match c.get("accessory") {
+                Some(acc) => {
+                    *total += 1;
+                    match get_u64(acc, "type") {
+                        Some(ct::BUTTON) => validate_button(cx, &format!("{p}/accessory"), acc),
+                        Some(ct::THUMBNAIL) => validate_media(cx, &format!("{p}/accessory/media"), acc.get("media"), true),
+                        _ => cx.err(format!("{p}/accessory"), "Accessoire invalide (bouton ou miniature)"),
+                    }
+                }
+                None => cx.err(format!("{p}/accessory"), "Une section doit avoir un accessoire (bouton ou miniature)"),
+            }
+        }
+        ct::THUMBNAIL => validate_media(cx, &format!("{p}/media"), c.get("media"), true),
+        ct::MEDIA_GALLERY => {
+            let items = get_arr(c, "items");
+            if items.is_empty() || items.len() > L::GALLERY_ITEMS {
+                cx.err(p, format!("Une galerie contient de 1 à {} médias", L::GALLERY_ITEMS));
+            }
+            for (i, item) in items.iter().enumerate() {
+                let ip = format!("{p}/items/{i}");
+                validate_media(cx, &format!("{ip}/media"), item.get("media"), true);
+                cx.max_len(format!("{ip}/description"), get_str(item, "description"), L::MEDIA_DESCRIPTION, "Description");
+            }
+        }
+        ct::FILE => {
+            let url = c.get("file").and_then(|f| get_str(f, "url"));
+            if !url.map(|u| u.starts_with("attachment://")).unwrap_or(false) {
+                cx.err(format!("{p}/file/url"), "Le composant fichier n'accepte que attachment://<nom du fichier>");
+            }
+        }
+        ct::SEPARATOR => {
+            if let Some(s) = get_u64(c, "spacing") {
+                if !(1..=2).contains(&s) {
+                    cx.err(format!("{p}/spacing"), "Espacement invalide");
+                }
+            }
+        }
+        ct::CONTAINER => {
+            if parent.is_some() {
+                cx.err(p, "Un conteneur ne peut pas être imbriqué");
+            }
+            let children = get_arr(c, "components");
+            if children.is_empty() {
+                cx.err(p, "Conteneur vide");
+            }
+            if let Some(color) = c.get("accent_color") {
+                if !color.is_null() && color.as_u64().map(|c| c > 0xFF_FF_FF).unwrap_or(true) {
+                    cx.err(format!("{p}/accent_color"), "Couleur invalide");
+                }
+            }
+            for (i, child) in children.iter().enumerate() {
+                let cp = format!("{p}/components/{i}");
+                if !matches!(
+                    get_u64(child, "type"),
+                    Some(ct::ACTION_ROW | ct::TEXT_DISPLAY | ct::SECTION | ct::MEDIA_GALLERY | ct::SEPARATOR | ct::FILE)
+                ) {
+                    cx.err(&cp, "Type non autorisé dans un conteneur");
+                }
+                validate_component(cx, &cp, child, v2, Some(t), total, text);
+            }
+        }
+        _ => cx.warn(p, format!("Type de composant inconnu ({t})")),
+    }
+}
+
+fn validate_button(cx: &mut Ctx, p: &str, b: &Value) {
+    let style = get_u64(b, "style").unwrap_or(0);
+    let label = get_str(b, "label");
+    cx.max_len(format!("{p}/label"), label, L::BUTTON_LABEL, "Libellé");
+    let has_emoji = b.get("emoji").map(|e| e.get("id").is_some() || e.get("name").is_some()).unwrap_or(false);
+    match style {
+        bs::LINK => {
+            match get_str(b, "url") {
+                Some(u) if is_valid_link_url(u) => {}
+                Some(_) => cx.err(format!("{p}/url"), "URL du bouton invalide"),
+                None => cx.err(format!("{p}/url"), "Un bouton lien doit avoir une URL"),
+            }
+            if label.map(str::is_empty).unwrap_or(true) && !has_emoji {
+                cx.err(format!("{p}/label"), "Un bouton doit avoir un libellé ou un emoji");
+            }
+        }
+        bs::PREMIUM => {
+            if get_str(b, "sku_id").is_none() {
+                cx.err(format!("{p}/sku_id"), "Un bouton premium nécessite un SKU");
+            }
+            interactive_warning(cx, p);
+        }
+        bs::PRIMARY | bs::SECONDARY | bs::SUCCESS | bs::DANGER => {
+            if label.map(str::is_empty).unwrap_or(true) && !has_emoji {
+                cx.err(format!("{p}/label"), "Un bouton doit avoir un libellé ou un emoji");
+            }
+            custom_id(cx, p, b);
+            interactive_warning(cx, p);
+        }
+        _ => cx.err(format!("{p}/style"), "Style de bouton invalide"),
+    }
+}
+
+fn custom_id(cx: &mut Ctx, p: &str, c: &Value) {
+    match get_str(c, "custom_id") {
+        Some(id) if !id.is_empty() => {
+            cx.max_len(format!("{p}/custom_id"), Some(id), L::CUSTOM_ID, "Custom ID");
+        }
+        _ => cx.err(format!("{p}/custom_id"), "Custom ID requis"),
+    }
+}
+
+fn interactive_warning(cx: &mut Ctx, p: &str) {
+    if !cx.application_owned {
+        cx.warn(
+            p,
+            "Composant interactif : seul un webhook créé par une application (bot) peut l'envoyer, et ton bot doit gérer l'interaction",
+        );
+    }
+}
+
+fn validate_select(cx: &mut Ctx, p: &str, s: &Value, t: u64) {
+    custom_id(cx, p, s);
+    cx.max_len(format!("{p}/placeholder"), get_str(s, "placeholder"), L::SELECT_PLACEHOLDER, "Texte indicatif");
+    let min = get_u64(s, "min_values").unwrap_or(1);
+    let max = get_u64(s, "max_values").unwrap_or(1);
+    if min > 25 || max == 0 || max > 25 || min > max {
+        cx.err(format!("{p}/min_values"), "Valeurs min/max invalides (0–25, min ≤ max)");
+    }
+    if t == ct::STRING_SELECT {
+        let options = get_arr(s, "options");
+        if options.is_empty() || options.len() > L::SELECT_OPTIONS {
+            cx.err(format!("{p}/options"), format!("Un menu contient de 1 à {} options", L::SELECT_OPTIONS));
+        }
+        if (max as usize) > options.len().max(1) {
+            cx.err(format!("{p}/max_values"), "max_values dépasse le nombre d'options");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (i, o) in options.iter().enumerate() {
+            let op = format!("{p}/options/{i}");
+            let label = get_str(o, "label").unwrap_or("");
+            let value = get_str(o, "value").unwrap_or("");
+            if label.is_empty() {
+                cx.err(format!("{op}/label"), "Libellé requis");
+            }
+            if value.is_empty() {
+                cx.err(format!("{op}/value"), "Valeur requise");
+            } else if !seen.insert(value) {
+                cx.err(format!("{op}/value"), "Valeur en double");
+            }
+            cx.max_len(format!("{op}/label"), Some(label), L::OPTION_TEXT, "Libellé");
+            cx.max_len(format!("{op}/value"), Some(value), L::OPTION_TEXT, "Valeur");
+            cx.max_len(format!("{op}/description"), get_str(o, "description"), L::OPTION_TEXT, "Description");
+        }
+    }
+    interactive_warning(cx, p);
+}
+
+fn validate_media(cx: &mut Ctx, p: &str, media: Option<&Value>, allow_attachment: bool) {
+    match media.and_then(|m| get_str(m, "url")) {
+        Some(u) if is_valid_media_url(u, allow_attachment) => {}
+        Some(_) => cx.err(format!("{p}/url"), "URL du média invalide"),
+        None => cx.err(format!("{p}/url"), "URL du média requise"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn issues(doc: Value) -> Vec<Issue> {
+        validate_document(&doc, false)
+    }
+
+    #[test]
+    fn empty_message_is_an_error() {
+        let i = issues(json!({"messages":[{"data":{}}]}));
+        assert!(i.iter().any(|i| i.severity == Severity::Error && i.path == "/messages/0/data/content"));
+    }
+
+    #[test]
+    fn embed_limits() {
+        let long = "x".repeat(300);
+        let i = issues(json!({"messages":[{"data":{"embeds":[{"title":long,"fields":[{"name":"","value":"v"}]}]}}]}));
+        assert!(i.iter().any(|i| i.path == "/messages/0/data/embeds/0/title"));
+        assert!(i.iter().any(|i| i.path == "/messages/0/data/embeds/0/fields/0/name"));
+    }
+
+    #[test]
+    fn v2_rules() {
+        let doc = json!({"messages":[{"data":{"flags":32768,"content":"no","components":[
+            {"type":17,"components":[{"type":10,"content":"hello"},{"type":17,"components":[]}]},
+            {"type":12,"items":[]}
+        ]}}]});
+        let i = issues(doc);
+        assert!(i.iter().any(|i| i.path == "/messages/0/data/content"));
+        assert!(i.iter().any(|i| i.message.contains("imbriqué")));
+        assert!(i.iter().any(|i| i.path == "/messages/0/data/components/1"));
+    }
+
+    #[test]
+    fn link_button_ok_interactive_warns() {
+        let doc = json!({"messages":[{"data":{"content":"x","components":[{"type":1,"components":[
+            {"type":2,"style":5,"label":"Site","url":"https://example.com"},
+            {"type":2,"style":1,"label":"Go","custom_id":"go"}
+        ]}]}}]});
+        let i = issues(doc.clone());
+        assert!(i.iter().all(|i| i.severity == Severity::Warning));
+        assert_eq!(i.len(), 1);
+        assert!(validate_document(&doc, true).is_empty());
+    }
+
+    #[test]
+    fn valid_message_has_no_issues() {
+        let doc = json!({"messages":[{"data":{"content":"Hello","embeds":[{"title":"T","color":5793266,"footer":{"text":"f"},"timestamp":"2026-01-01T00:00:00.000Z"}]}}]});
+        assert!(issues(doc).is_empty());
+    }
+}

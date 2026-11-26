@@ -1,0 +1,34 @@
+{
+  "versions": [
+    {
+      "version": "beta-0.1",
+      "date": "2026-11-26",
+      "title": "Nouvel Éditeur de messages repensé pour Discord",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Système de mise à jour : l'app prévient quand une nouvelle version est disponible, la télécharge et l'installe ; journal complet des modifications dans Vous → À propos." },
+        { "kind": "feature", "text": "Nouveau sélecteur de couleurs : carré saturation/luminosité, teinte, opacité, saisie HEX, RGB, HSL, HSB et CSS (noms, rgb(), hsl()…), favoris et couleurs récentes." },
+        { "kind": "feature", "text": "Importation de fichiers depuis chaque zone de rédaction : onglets par type (images, GIF, vidéos, audio, documents), vérification de la taille selon les limites Discord, intégration automatique dans l'embed ou le message Components V2." },
+        { "kind": "feature", "text": "Bouton @ dans chaque zone de rédaction : @everyone, @here, rôles, membres et salons du serveur, triés par type et par catégorie." },
+        { "kind": "feature", "text": "Glisser-déposer pour réorganiser les messages, les embeds et les composants V2 (y compris dans les conteneurs)." },
+        { "kind": "feature", "text": "Connexion optionnelle de ton bot Discord : liste des salons, rôles, membres et emojis du serveur, déplacement d'un webhook vers un autre salon, taille de fichier maximale selon le niveau de boost." },
+        { "kind": "feature", "text": "Sélecteur d'emojis (1 900+ emojis par catégorie, recherche, emojis du serveur avec un bot) et dictée vocale depuis la barre de saisie." },
+        { "kind": "visual", "text": "Barre de saisie redessinée à l'identique de Discord : +, zone de texte, emoji et message vocal." },
+        { "kind": "visual", "text": "Les mentions de rôles, membres et salons s'affichent avec leur vrai nom (et la couleur du rôle) quand un bot est connecté." },
+        { "kind": "change", "text": "« Ajouter un webhook » affiche le champ d'URL directement dans la carte ; « Modifier nom / avatar » devient « Modifier profil »." },
+        { "kind": "technical", "text": "Couleurs : analyse et conversions (CSS, HSL, HSB) déplacées dans le cœur Rust ; numéro de version unique, lu par Gradle depuis ce journal." },
+        { "kind": "visual", "text": "Design de la refonte Discord 2025–2026 : squircles pour les objets, cercles pour les personnes, barre d'onglets, en-têtes en gras, menus en feuilles d'action." },
+        { "kind": "visual", "text": "Thèmes Light, Ash, Dark et Onyx, thèmes de couleur Mint Apple, Sakura, Noir et Minuit." },
+        { "kind": "feature", "text": "« Comme l'appareil » avec un thème clair et un thème sombre au choix, réglage de saturation." },
+        { "kind": "change", "text": "La barre de saisie n'apparaît que pendant l'écriture dans un champ de l'éditeur, jamais dans l'aperçu." },
+        { "kind": "change", "text": "Ajout d'un webhook directement depuis la carte Webhooks." },
+        { "kind": "fix", "text": "Les boutons gris de l'aperçu sont lisibles en thème clair." },
+        { "kind": "feature", "text": "Éditeur de messages webhook : jusqu'à 10 messages, embeds, boutons et menus, Components V2 (conteneurs, sections, galeries, séparateurs, fichiers)." },
+        { "kind": "feature", "text": "Fils, posts de forum, modification et suppression de messages déjà envoyés." },
+        { "kind": "feature", "text": "Aperçu fidèle à Discord avec markdown complet, validation en direct des limites Discord." },
+        { "kind": "feature", "text": "Liens de partage et JSON compatibles Discohook, sauvegardes locales, annuler/rétablir." },
+        { "kind": "technical", "text": "Cœur en Rust (modèle, validation, markdown, réseau via rustls) et interface Jetpack Compose, Android 5.0 et plus." }
+      ]
+    }
+  ]
+}

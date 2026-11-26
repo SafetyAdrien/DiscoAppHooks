@@ -1,0 +1,1024 @@
+//! UniFFI surface used by the Android app.
+//!
+//! The [`Engine`] owns the document and all persistent state. Edits are
+//! cheap synchronous calls returning a fresh [`Snapshot`]; network calls are
+//! blocking and must be invoked off the UI thread (they never hold the
+//! document lock while waiting on the network).
+
+use crate::convert::{build_payload, convert_message_to_components, message_from_api};
+use crate::editor::Editor;
+use crate::error::{CoreError, Result};
+use crate::markdown::{self, Features};
+use crate::share;
+use crate::storage::{BackupInfo, Settings, Storage, StoredTarget};
+use crate::theme::{self, ThemePalette};
+use crate::util::{
+    assign_keys, button_style as bs, component_type as ct, get_arr, get_str, random_key, strip_private,
+    MESSAGE_FLAG_IS_COMPONENTS_V2,
+};
+use crate::bot::{self, BotUser, GuildData};
+use crate::validate::{self, Issue};
+use crate::webhook;
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Snapshot {
+    pub revision: u64,
+    pub doc_json: String,
+    pub issues: Vec<Issue>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct WebhookTarget {
+    pub key: String,
+    pub webhook_id: String,
+    pub name: String,
+    pub avatar_url: String,
+    pub channel_id: Option<String>,
+    pub guild_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub application_owned: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SendOutcome {
+    pub message_id: String,
+    pub channel_id: String,
+    /// Jump link (`https://discord.com/channels/…`) usable as a reference.
+    pub link: String,
+    pub edited: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Limits {
+    pub content: u32,
+    pub username: u32,
+    pub thread_name: u32,
+    pub embeds: u32,
+    pub embed_title: u32,
+    pub embed_description: u32,
+    pub fields: u32,
+    pub field_name: u32,
+    pub field_value: u32,
+    pub footer_text: u32,
+    pub author_name: u32,
+    pub embed_total: u32,
+    pub v1_rows: u32,
+    pub row_width: u32,
+    pub button_label: u32,
+    pub custom_id: u32,
+    pub select_options: u32,
+    pub select_placeholder: u32,
+    pub option_text: u32,
+    pub gallery_items: u32,
+    pub section_texts: u32,
+    pub v2_total_components: u32,
+    pub v2_total_text: u32,
+    pub messages: u32,
+    pub attachments: u32,
+}
+
+struct Inner {
+    editor: Editor,
+    settings: Settings,
+    dirty: bool,
+}
+
+#[derive(uniffi::Object)]
+pub struct Engine {
+    inner: Mutex<Inner>,
+    targets: Mutex<Vec<StoredTarget>>,
+    storage: Storage,
+    bot_token: Mutex<Option<String>>,
+    guilds: Mutex<std::collections::HashMap<String, crate::bot::GuildData>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn parse_json(s: &str) -> Result<Value> {
+    serde_json::from_str(s).map_err(Into::into)
+}
+
+pub fn blank_doc(settings: &Settings) -> Value {
+    let mut doc = json!({"version":"d2","messages":[{"data": new_message_data(settings, false)}]});
+    assign_keys(&mut doc, false);
+    doc
+}
+
+fn new_message_data(settings: &Settings, v2: bool) -> Value {
+    let mut data = json!({});
+    if let Some(u) = settings.default_username.as_ref().filter(|s| !s.is_empty()) {
+        data["username"] = json!(u);
+    }
+    if let Some(a) = settings.default_avatar_url.as_ref().filter(|s| !s.is_empty()) {
+        data["avatar_url"] = json!(a);
+    }
+    if v2 {
+        data["flags"] = json!(MESSAGE_FLAG_IS_COMPONENTS_V2);
+        data["components"] = json!([]);
+    }
+    data
+}
+
+/// Default JSON for newly added parts of a message.
+pub fn template(kind: &str) -> Result<Value> {
+    let custom_id = || format!("dah_{}", random_key(8));
+    Ok(match kind {
+        "embed" => json!({"title": "Nouvel embed", "color": 0x5865F2}),
+        "field" => json!({"name": "Nom du champ", "value": "Valeur", "inline": true}),
+        "action_row" => json!({"type": ct::ACTION_ROW, "components": [
+            {"type": ct::BUTTON, "style": bs::LINK, "label": "Lien", "url": "https://discord.com"}
+        ]}),
+        "button_link" => json!({"type": ct::BUTTON, "style": bs::LINK, "label": "Lien", "url": "https://discord.com"}),
+        "button" => json!({"type": ct::BUTTON, "style": bs::PRIMARY, "label": "Bouton", "custom_id": custom_id()}),
+        "string_select" => json!({"type": ct::STRING_SELECT, "custom_id": custom_id(), "placeholder": "Choisis une option",
+            "options": [{"label": "Option 1", "value": "option_1"}]}),
+        "select_option" => json!({"label": "Option", "value": format!("option_{}", random_key(4).to_lowercase())}),
+        "user_select" => json!({"type": ct::USER_SELECT, "custom_id": custom_id()}),
+        "role_select" => json!({"type": ct::ROLE_SELECT, "custom_id": custom_id()}),
+        "mentionable_select" => json!({"type": ct::MENTIONABLE_SELECT, "custom_id": custom_id()}),
+        "channel_select" => json!({"type": ct::CHANNEL_SELECT, "custom_id": custom_id()}),
+        "select_row" => json!({"type": ct::ACTION_ROW, "components": [template("string_select")?]}),
+        "text_display" => json!({"type": ct::TEXT_DISPLAY, "content": "Du texte **en markdown**"}),
+        "container" => json!({"type": ct::CONTAINER, "accent_color": 0x5865F2, "components": [
+            {"type": ct::TEXT_DISPLAY, "content": "## Conteneur\nAjoute du texte, des sections, des galeries…"}
+        ]}),
+        "section" => json!({"type": ct::SECTION, "components": [
+            {"type": ct::TEXT_DISPLAY, "content": "Texte de la section"}
+        ], "accessory": {"type": ct::THUMBNAIL, "media": {"url": "https://cdn.discordapp.com/embed/avatars/0.png"}}}),
+        "thumbnail" => json!({"type": ct::THUMBNAIL, "media": {"url": "https://cdn.discordapp.com/embed/avatars/0.png"}}),
+        "media_gallery" => json!({"type": ct::MEDIA_GALLERY, "items": [
+            {"media": {"url": "https://cdn.discordapp.com/embed/avatars/1.png"}}
+        ]}),
+        "gallery_item" => json!({"media": {"url": "https://cdn.discordapp.com/embed/avatars/2.png"}}),
+        "separator" => json!({"type": ct::SEPARATOR, "divider": true, "spacing": 1}),
+        "file" => json!({"type": ct::FILE, "file": {"url": "attachment://"}}),
+        other => return Err(CoreError::Invalid(format!("Modèle inconnu : {other}"))),
+    })
+}
+
+pub fn example_doc() -> Value {
+    let mut doc = json!({"version":"d2","messages":[
+        {"data": {
+            "content": "Bienvenue sur **DiscoAppHooks** 👋\nLe moyen le plus simple de composer des messages Discord *magnifiques* et de les envoyer avec un webhook.\n-# Tout se passe sur ton téléphone : rien n'est envoyé ailleurs que chez Discord.",
+            "username": "DiscoAppHooks",
+            "avatar_url": "https://cdn.discordapp.com/embed/avatars/0.png",
+            "embeds": [
+                {
+                    "title": "Qu'est-ce que c'est ?",
+                    "description": "Un éditeur de messages : contenu, **embeds**, boutons, *Components V2* (conteneurs, sections, galeries), threads et posts de forum.\n\n> Astuce : glisse vers la gauche pour voir l'aperçu.",
+                    "color": 0x58B9FF,
+                    "fields": [
+                        {"name": "Markdown", "value": "`code`, ||spoiler||, __souligné__, ~~barré~~", "inline": true},
+                        {"name": "Horodatage", "value": "<t:1767225600:R>", "inline": true},
+                        {"name": "Mentions", "value": "<@&123456789012345678> @everyone", "inline": true}
+                    ],
+                    "footer": {"text": "DiscoAppHooks"},
+                    "timestamp": "2026-01-01T00:00:00.000Z"
+                },
+                {
+                    "title": "Pour commencer",
+                    "description": "1. Ajoute un webhook avec **Ajouter un webhook**\n2. Modifie le message dans l'éditeur\n3. Appuie sur **Envoyer**",
+                    "color": 0x58B9FF
+                }
+            ],
+            "components": [{"type": 1, "components": [
+                {"type": 2, "style": 5, "label": "Documentation webhooks", "url": "https://support.discord.com/hc/articles/228383668"}
+            ]}]
+        }},
+        {"data": {
+            "username": "DiscoAppHooks",
+            "avatar_url": "https://cdn.discordapp.com/embed/avatars/0.png",
+            "flags": MESSAGE_FLAG_IS_COMPONENTS_V2,
+            "components": [
+                {"type": 17, "accent_color": 0x5865F2, "components": [
+                    {"type": 9, "components": [
+                        {"type": 10, "content": "## Components V2\nDes conteneurs flexibles : texte, sections avec accessoire, galeries, séparateurs, fichiers et boutons."}
+                    ], "accessory": {"type": 11, "media": {"url": "https://cdn.discordapp.com/embed/avatars/1.png"}}},
+                    {"type": 14, "divider": true, "spacing": 1},
+                    {"type": 12, "items": [
+                        {"media": {"url": "https://cdn.discordapp.com/embed/avatars/2.png"}},
+                        {"media": {"url": "https://cdn.discordapp.com/embed/avatars/3.png"}},
+                        {"media": {"url": "https://cdn.discordapp.com/embed/avatars/4.png"}}
+                    ]},
+                    {"type": 10, "content": "-# Chaque bloc se réordonne, se duplique et se replie."},
+                    {"type": 1, "components": [
+                        {"type": 2, "style": 5, "label": "Discord", "url": "https://discord.com"}
+                    ]}
+                ]}
+            ]
+        }}
+    ]});
+    assign_keys(&mut doc, false);
+    doc
+}
+
+fn to_public_target(t: &StoredTarget) -> WebhookTarget {
+    WebhookTarget {
+        key: t.key.clone(),
+        webhook_id: t.webhook_id.clone(),
+        name: t.name.clone(),
+        avatar_url: webhook::avatar_url(&t.webhook_id, t.avatar.as_deref()),
+        channel_id: t.channel_id.clone(),
+        guild_id: t.guild_id.clone(),
+        thread_id: t.thread_id.clone(),
+        application_owned: t.application_id.is_some(),
+        enabled: t.enabled,
+    }
+}
+
+fn stored_from_api(w: &Value, token: &str, thread_id: Option<String>) -> Result<StoredTarget> {
+    let id = get_str(w, "id").ok_or_else(|| CoreError::Discord("Réponse de Discord inattendue".into()))?;
+    Ok(StoredTarget {
+        key: match &thread_id {
+            Some(t) => format!("{id}:{t}"),
+            None => id.to_string(),
+        },
+        webhook_id: id.into(),
+        token: token.into(),
+        thread_id,
+        name: get_str(w, "name").unwrap_or("Webhook").into(),
+        avatar: get_str(w, "avatar").map(Into::into),
+        channel_id: get_str(w, "channel_id").map(Into::into),
+        guild_id: get_str(w, "guild_id").map(Into::into),
+        application_id: get_str(w, "application_id").map(Into::into),
+        enabled: true,
+    })
+}
+
+impl Engine {
+    fn snapshot_of(&self, inner: &Inner) -> Snapshot {
+        let app_owned = {
+            let t = lock(&self.targets);
+            let enabled: Vec<_> = t.iter().filter(|t| t.enabled).collect();
+            !enabled.is_empty() && enabled.iter().all(|t| t.application_id.is_some())
+        };
+        let mut issues = validate::validate_document(&inner.editor.doc, app_owned);
+        if !inner.settings.show_warnings {
+            issues.retain(|i| i.severity == validate::Severity::Error);
+        }
+        Snapshot {
+            revision: inner.editor.revision,
+            doc_json: inner.editor.doc.to_string(),
+            issues,
+            can_undo: inner.editor.can_undo(),
+            can_redo: inner.editor.can_redo(),
+        }
+    }
+
+    fn edit(&self, f: impl FnOnce(&mut Inner) -> Result<()>) -> Result<Snapshot> {
+        let mut inner = lock(&self.inner);
+        f(&mut inner)?;
+        inner.dirty = true;
+        Ok(self.snapshot_of(&inner))
+    }
+
+    fn target(&self, key: &str) -> Result<StoredTarget> {
+        lock(&self.targets)
+            .iter()
+            .find(|t| t.key == key)
+            .cloned()
+            .ok_or_else(|| CoreError::Invalid("Webhook introuvable".into()))
+    }
+
+    fn message(&self, index: u32) -> Result<Value> {
+        lock(&self.inner)
+            .editor
+            .doc
+            .get("messages")
+            .and_then(|m| m.get(index as usize))
+            .cloned()
+            .ok_or_else(|| CoreError::Invalid(format!("Message {} introuvable", index + 1)))
+    }
+
+    fn save_targets(&self, t: &[StoredTarget]) -> Result<()> {
+        self.storage.save_targets(t)
+    }
+}
+
+#[uniffi::export]
+impl Engine {
+    /// `data_dir`: the app's private files directory.
+    #[uniffi::constructor]
+    pub fn new(data_dir: String) -> Result<Arc<Self>> {
+        let storage = Storage::new(&data_dir)?;
+        let settings = storage.load_settings();
+        let doc = storage
+            .load_draft()
+            .and_then(|d| share::normalize(d).ok())
+            .unwrap_or_else(example_doc);
+        let targets = storage.load_targets();
+        Ok(Arc::new(Engine {
+            inner: Mutex::new(Inner { editor: Editor::new(doc), settings, dirty: false }),
+            targets: Mutex::new(targets),
+            bot_token: Mutex::new(storage.load_bot_token()),
+            guilds: Mutex::new(Default::default()),
+            storage,
+        }))
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.snapshot_of(&lock(&self.inner))
+    }
+
+    // ── generic edits ────────────────────────────────────────────────────
+
+    pub fn set_json(&self, path: String, value_json: String) -> Result<Snapshot> {
+        let value = parse_json(&value_json)?;
+        self.edit(|i| i.editor.set(&path, value))
+    }
+
+    pub fn set_text(&self, path: String, text: String) -> Result<Snapshot> {
+        self.edit(|i| i.editor.set_text(&path, text))
+    }
+
+    pub fn remove(&self, path: String) -> Result<Snapshot> {
+        self.edit(|i| i.editor.remove(&path))
+    }
+
+    /// `index < 0` appends.
+    pub fn insert_json(&self, array_path: String, index: i64, value_json: String) -> Result<Snapshot> {
+        let value = parse_json(&value_json)?;
+        self.edit(|i| i.editor.insert(&array_path, index, value))
+    }
+
+    pub fn insert_template(&self, array_path: String, index: i64, kind: String) -> Result<Snapshot> {
+        let value = template(&kind)?;
+        self.edit(|i| i.editor.insert(&array_path, index, value))
+    }
+
+    pub fn move_item(&self, array_path: String, from: u32, to: u32) -> Result<Snapshot> {
+        self.edit(|i| i.editor.move_item(&array_path, from as usize, to as usize))
+    }
+
+    pub fn duplicate(&self, item_path: String) -> Result<Snapshot> {
+        self.edit(|i| i.editor.duplicate(&item_path))
+    }
+
+    /// Moves an element to another list (e.g. into / out of a container).
+    pub fn relocate(&self, from_path: String, to_array_path: String, index: i64) -> Result<Snapshot> {
+        self.edit(|i| i.editor.relocate(&from_path, &to_array_path, index))
+    }
+
+    /// Replaces the top-level component at `item_path` with a container
+    /// holding it.
+    pub fn wrap_in_container(&self, item_path: String) -> Result<Snapshot> {
+        self.edit(|i| {
+            i.editor.transform(|doc| {
+                let slot = doc
+                    .pointer_mut(&item_path)
+                    .ok_or_else(|| CoreError::Invalid("Élément introuvable".into()))?;
+                let inner = slot.take();
+                if crate::util::get_u64(&inner, "type") == Some(ct::CONTAINER) {
+                    *slot = inner;
+                    return Err(CoreError::Invalid("C'est déjà un conteneur".into()));
+                }
+                *slot = json!({"type": ct::CONTAINER, "components": [inner]});
+                Ok(())
+            })
+        })
+    }
+
+    pub fn undo(&self) -> Snapshot {
+        let mut inner = lock(&self.inner);
+        if inner.editor.undo() {
+            inner.dirty = true;
+        }
+        self.snapshot_of(&inner)
+    }
+
+    pub fn redo(&self) -> Snapshot {
+        let mut inner = lock(&self.inner);
+        if inner.editor.redo() {
+            inner.dirty = true;
+        }
+        self.snapshot_of(&inner)
+    }
+
+    // ── message-level operations ─────────────────────────────────────────
+
+    pub fn add_message(&self, components_v2: bool) -> Result<Snapshot> {
+        self.edit(|i| {
+            let count = get_arr(&i.editor.doc, "messages").len();
+            if count >= validate::limits::MESSAGES {
+                return Err(CoreError::Invalid(format!("Maximum {} messages", validate::limits::MESSAGES)));
+            }
+            let data = new_message_data(&i.settings, components_v2);
+            i.editor.insert("/messages", -1, json!({"data": data}))
+        })
+    }
+
+    pub fn convert_to_components(&self, message_index: u32) -> Result<Snapshot> {
+        self.edit(|i| {
+            i.editor.transform(|doc| {
+                let data = doc
+                    .pointer_mut(&format!("/messages/{message_index}/data"))
+                    .ok_or_else(|| CoreError::Invalid("Message introuvable".into()))?;
+                *data = convert_message_to_components(data);
+                Ok(())
+            })
+        })
+    }
+
+    pub fn set_flag(&self, message_index: u32, flag: u64, enabled: bool) -> Result<Snapshot> {
+        let path = format!("/messages/{message_index}/data/flags");
+        self.edit(|i| {
+            let current = i.editor.doc.pointer(&path).and_then(Value::as_u64).unwrap_or(0);
+            let next = if enabled { current | flag } else { current & !flag };
+            if next == 0 {
+                i.editor.remove(&path).or(Ok(()))
+            } else {
+                i.editor.set(&path, json!(next))
+            }
+        })
+    }
+
+    pub fn add_file(&self, message_index: u32, path: String, filename: String, content_type: String, size: u64) -> Result<Snapshot> {
+        self.add_file_at(message_index, path, filename, content_type, size, None)
+    }
+
+    /// Adds a local file and places it where the user was writing (see
+    /// [`crate::attach`]). One undo step.
+    pub fn add_file_at(
+        &self,
+        message_index: u32,
+        path: String,
+        filename: String,
+        content_type: String,
+        size: u64,
+        anchor_path: Option<String>,
+    ) -> Result<Snapshot> {
+        self.edit(|i| {
+            i.editor.transform(|doc| {
+                crate::attach::add_file_at(doc, message_index as usize, &path, &filename, &content_type, size, anchor_path.as_deref())
+                    .map(|_| ())
+            })
+        })
+    }
+
+    /// Applies a drag & drop: reorders the list at `array_path` by keys.
+    pub fn reorder(&self, array_path: String, keys: Vec<String>) -> Result<Snapshot> {
+        self.edit(|i| i.editor.reorder(&array_path, &keys))
+    }
+
+    // ── colours ──────────────────────────────────────────────────────────
+
+    /// Remembers a picked colour (most recent first, 16 max).
+    pub fn push_recent_color(&self, argb: u32) -> Result<Settings> {
+        let mut s = self.settings();
+        s.recent_colors.retain(|c| *c != argb);
+        s.recent_colors.insert(0, argb);
+        s.recent_colors.truncate(16);
+        self.update_settings(s)
+    }
+
+    pub fn toggle_favorite_color(&self, argb: u32) -> Result<Settings> {
+        let mut s = self.settings();
+        if s.favorite_colors.contains(&argb) {
+            s.favorite_colors.retain(|c| *c != argb);
+        } else {
+            s.favorite_colors.push(argb);
+        }
+        self.update_settings(s)
+    }
+
+    // ── optional bot ─────────────────────────────────────────────────────
+
+    /// Network. Validates and stores the bot token.
+    pub fn connect_bot(&self, token: String) -> Result<BotUser> {
+        let token = token.trim().trim_start_matches("Bot ").trim().to_string();
+        if token.is_empty() {
+            return Err(CoreError::Invalid("Token vide".into()));
+        }
+        let user = bot::fetch_bot_user(&token)?;
+        self.storage.save_bot_token(Some(&token))?;
+        *lock(&self.bot_token) = Some(token);
+        lock(&self.guilds).clear();
+        Ok(user)
+    }
+
+    /// Network. Current bot, if a token is stored and still valid.
+    pub fn bot_user(&self) -> Result<Option<BotUser>> {
+        let token = lock(&self.bot_token).clone();
+        match token {
+            Some(t) => bot::fetch_bot_user(&t).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub fn has_bot(&self) -> bool {
+        lock(&self.bot_token).is_some()
+    }
+
+    pub fn disconnect_bot(&self) -> Result<()> {
+        self.storage.save_bot_token(None)?;
+        *lock(&self.bot_token) = None;
+        lock(&self.guilds).clear();
+        Ok(())
+    }
+
+    /// Network (cached). Channels, roles, members, emojis of a server.
+    pub fn guild_data(&self, guild_id: String, refresh: bool) -> Result<GuildData> {
+        if !refresh {
+            if let Some(g) = lock(&self.guilds).get(&guild_id) {
+                return Ok(g.clone());
+            }
+        }
+        let token = lock(&self.bot_token)
+            .clone()
+            .ok_or_else(|| CoreError::Invalid("Aucun bot connecté".into()))?;
+        let data = bot::fetch_guild(&token, &guild_id).map_err(|e| match e {
+            CoreError::Discord(m) if m.contains("10004") || m.contains("Missing Access") || m.contains("50001") => {
+                CoreError::Discord("Ton bot n'est pas membre de ce serveur : invite-le d'abord.".into())
+            }
+            other => other,
+        })?;
+        lock(&self.guilds).insert(guild_id, data.clone());
+        Ok(data)
+    }
+
+    /// Network. Moves a saved webhook to another channel (needs the bot,
+    /// with "Manage Webhooks" in that server).
+    pub fn move_target(&self, key: String, channel_id: String) -> Result<WebhookTarget> {
+        let t = self.target(&key)?;
+        let token = lock(&self.bot_token)
+            .clone()
+            .ok_or_else(|| CoreError::Invalid("Connecte ton bot pour changer de salon".into()))?;
+        bot::move_webhook(&token, &t.webhook_id, &channel_id)?;
+        self.refresh_target(key)
+    }
+
+    /// Pretty JSON of one message's data (editor-only keys removed) for the
+    /// JSON editor.
+    pub fn message_json(&self, message_index: u32) -> Result<String> {
+        let mut data = self.message(message_index)?["data"].clone();
+        strip_private(&mut data);
+        Ok(serde_json::to_string_pretty(&data)?)
+    }
+
+    pub fn replace_message_json(&self, message_index: u32, json: String) -> Result<Snapshot> {
+        let mut data = parse_json(&json)?;
+        if !data.is_object() {
+            return Err(CoreError::Invalid("Un objet JSON est attendu".into()));
+        }
+        self.edit(|i| {
+            let path = format!("/messages/{message_index}/data");
+            let files = i.editor.doc.pointer(&format!("{path}/_files")).cloned();
+            if let (Some(f), Some(map)) = (files, data.as_object_mut()) {
+                map.insert("_files".into(), f);
+            }
+            i.editor.set(&path, data)
+        })
+    }
+
+    pub fn reset(&self) -> Snapshot {
+        let mut inner = lock(&self.inner);
+        let doc = blank_doc(&inner.settings);
+        inner.editor.replace(doc);
+        inner.dirty = true;
+        self.snapshot_of(&inner)
+    }
+
+    pub fn load_example(&self) -> Snapshot {
+        let mut inner = lock(&self.inner);
+        inner.editor.replace(example_doc());
+        inner.dirty = true;
+        self.snapshot_of(&inner)
+    }
+
+    // ── import / export ──────────────────────────────────────────────────
+
+    /// Replaces the document with a share link / JSON (undoable).
+    pub fn import_text(&self, text: String) -> Result<Snapshot> {
+        let doc = share::import_text(&text)?;
+        self.edit(|i| {
+            i.editor.replace(doc);
+            Ok(())
+        })
+    }
+
+    /// Appends the messages of a share link / JSON to the document.
+    pub fn append_text(&self, text: String) -> Result<Snapshot> {
+        let doc = share::import_text(&text)?;
+        self.edit(|i| {
+            i.editor.transform(|cur| {
+                let incoming = get_arr(&doc, "messages").to_vec();
+                let msgs = cur["messages"].as_array_mut().ok_or_else(|| CoreError::Invalid("Document corrompu".into()))?;
+                if msgs.len() + incoming.len() > validate::limits::MESSAGES {
+                    return Err(CoreError::Invalid(format!("Maximum {} messages", validate::limits::MESSAGES)));
+                }
+                msgs.extend(incoming);
+                Ok(())
+            })
+        })
+    }
+
+    pub fn export_json(&self, pretty: bool) -> String {
+        let doc = share::export_doc(&lock(&self.inner).editor.doc, false);
+        if pretty { serde_json::to_string_pretty(&doc).unwrap_or_default() } else { doc.to_string() }
+    }
+
+    pub fn share_url(&self) -> String {
+        share::share_url(&lock(&self.inner).editor.doc)
+    }
+
+    /// Persists the draft if it changed since the last flush.
+    pub fn flush(&self) -> Result<()> {
+        let mut inner = lock(&self.inner);
+        if inner.dirty {
+            self.storage.save_draft(&inner.editor.doc)?;
+            inner.dirty = false;
+        }
+        Ok(())
+    }
+
+    // ── webhooks (network: call off the main thread) ─────────────────────
+
+    pub fn targets(&self) -> Vec<WebhookTarget> {
+        lock(&self.targets).iter().map(to_public_target).collect()
+    }
+
+    pub fn add_target(&self, url: String) -> Result<WebhookTarget> {
+        let parsed = webhook::parse_webhook_url(&url).ok_or_else(|| {
+            CoreError::Invalid("URL de webhook invalide (https://discord.com/api/webhooks/…)".into())
+        })?;
+        let live = webhook::get_webhook(&parsed.id, &parsed.token)?;
+        let stored = stored_from_api(&live, &parsed.token, parsed.thread_id)?;
+        let mut t = lock(&self.targets);
+        if t.len() >= 10 && !t.iter().any(|x| x.key == stored.key) {
+            return Err(CoreError::Invalid("Maximum 10 webhooks".into()));
+        }
+        t.retain(|x| x.key != stored.key);
+        t.push(stored.clone());
+        self.save_targets(&t)?;
+        Ok(to_public_target(&stored))
+    }
+
+    pub fn refresh_target(&self, key: String) -> Result<WebhookTarget> {
+        let old = self.target(&key)?;
+        let live = webhook::get_webhook(&old.webhook_id, &old.token)?;
+        let mut fresh = stored_from_api(&live, &old.token, old.thread_id.clone())?;
+        fresh.enabled = old.enabled;
+        let mut t = lock(&self.targets);
+        if let Some(slot) = t.iter_mut().find(|x| x.key == key) {
+            *slot = fresh.clone();
+        }
+        self.save_targets(&t)?;
+        Ok(to_public_target(&fresh))
+    }
+
+    pub fn remove_target(&self, key: String) -> Result<()> {
+        let mut t = lock(&self.targets);
+        t.retain(|x| x.key != key);
+        self.save_targets(&t)
+    }
+
+    pub fn set_target_enabled(&self, key: String, enabled: bool) -> Result<()> {
+        let mut t = lock(&self.targets);
+        if let Some(x) = t.iter_mut().find(|x| x.key == key) {
+            x.enabled = enabled;
+        }
+        self.save_targets(&t)
+    }
+
+    /// Changes the webhook's own name/avatar on Discord. `avatar_path` is a
+    /// local image file.
+    pub fn modify_target(&self, key: String, name: Option<String>, avatar_path: Option<String>, avatar_mime: Option<String>) -> Result<WebhookTarget> {
+        let t = self.target(&key)?;
+        let avatar = match avatar_path {
+            Some(p) => {
+                let bytes = std::fs::read(&p)?;
+                if bytes.len() > 8 * 1024 * 1024 {
+                    return Err(CoreError::Invalid("Avatar trop lourd (8 Mo max)".into()));
+                }
+                let mime = avatar_mime.unwrap_or_else(|| "image/png".into());
+                Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+            }
+            None => None,
+        };
+        webhook::modify_webhook(&t.webhook_id, &t.token, name.as_deref().filter(|n| !n.trim().is_empty()), avatar.as_deref())?;
+        self.refresh_target(key)
+    }
+
+    /// Sends (or edits, when the message has a reference) one message
+    /// through one webhook.
+    pub fn send_message(&self, message_index: u32, target_key: String) -> Result<SendOutcome> {
+        let msg = self.message(message_index)?;
+        let t = self.target(&target_key)?;
+        let errors: Vec<Issue> = validate::validate_document(&json!({"messages":[msg.clone()]}), t.application_id.is_some())
+            .into_iter()
+            .filter(|i| i.severity == validate::Severity::Error)
+            .collect();
+        if let Some(first) = errors.first() {
+            return Err(CoreError::Invalid(format!("Message {} : {}", message_index + 1, first.message)));
+        }
+        let p = build_payload(&msg, t.application_id.is_some(), t.thread_id.as_deref());
+        let opts = webhook::SendOptions { thread_id: p.thread_id.as_deref(), with_components: p.with_components };
+        let (res, edited) = match &p.edit_message_id {
+            Some(mid) => (webhook::edit_message(&t.webhook_id, &t.token, mid, &p.body, &p.files, opts)?, true),
+            None => (webhook::execute(&t.webhook_id, &t.token, &p.body, &p.files, opts)?, false),
+        };
+        let message_id = get_str(&res, "id").unwrap_or_default().to_string();
+        let channel_id = get_str(&res, "channel_id").or(t.channel_id.as_deref()).unwrap_or_default().to_string();
+        let guild = t.guild_id.clone().unwrap_or_else(|| "@me".into());
+        Ok(SendOutcome { link: format!("https://discord.com/channels/{guild}/{channel_id}/{message_id}"), message_id, channel_id, edited })
+    }
+
+    /// Loads an existing webhook message into message `message_index`
+    /// and links it so that "Send" edits it.
+    pub fn restore_message(&self, message_index: u32, target_key: String, message_link: String) -> Result<Snapshot> {
+        let t = self.target(&target_key)?;
+        let (_, mid) = webhook::parse_message_ref(&message_link)
+            .ok_or_else(|| CoreError::Invalid("Lien de message invalide".into()))?;
+        let thread = self
+            .message(message_index)
+            .ok()
+            .and_then(|m| get_str(&m, "thread_id").map(String::from))
+            .or(t.thread_id.clone());
+        let api = webhook::get_message(&t.webhook_id, &t.token, &mid, thread.as_deref())?;
+        let data = message_from_api(&api);
+        let channel = get_str(&api, "channel_id").unwrap_or_default().to_string();
+        let guild = t.guild_id.clone().unwrap_or_else(|| "@me".into());
+        let link = format!("https://discord.com/channels/{guild}/{channel}/{mid}");
+        // A message in a thread has a channel different from the webhook's.
+        let thread_id = (Some(channel.as_str()) != t.channel_id.as_deref() && !channel.is_empty()).then_some(channel.clone());
+        self.edit(|i| {
+            i.editor.transform(|doc| {
+                let m = doc
+                    .pointer_mut(&format!("/messages/{message_index}"))
+                    .ok_or_else(|| CoreError::Invalid("Message introuvable".into()))?;
+                m["data"] = data;
+                m["reference"] = json!(link);
+                if let Some(th) = thread_id {
+                    m["thread_id"] = json!(th);
+                }
+                Ok(())
+            })
+        })
+    }
+
+    pub fn delete_remote_message(&self, target_key: String, message_link: String, thread_id: Option<String>) -> Result<()> {
+        let t = self.target(&target_key)?;
+        let (_, mid) = webhook::parse_message_ref(&message_link)
+            .ok_or_else(|| CoreError::Invalid("Lien de message invalide".into()))?;
+        webhook::delete_message(&t.webhook_id, &t.token, &mid, thread_id.as_deref().or(t.thread_id.as_deref()))
+    }
+
+    // ── backups ──────────────────────────────────────────────────────────
+
+    pub fn list_backups(&self) -> Vec<BackupInfo> {
+        self.storage.list_backups()
+    }
+
+    pub fn save_backup(&self, name: String, overwrite_id: Option<String>) -> Result<BackupInfo> {
+        let doc = lock(&self.inner).editor.doc.clone();
+        self.storage.save_backup(&name, &doc, overwrite_id.as_deref())
+    }
+
+    pub fn load_backup(&self, id: String) -> Result<Snapshot> {
+        let doc = share::normalize(self.storage.load_backup(&id)?)?;
+        self.edit(|i| {
+            i.editor.replace(doc);
+            Ok(())
+        })
+    }
+
+    pub fn rename_backup(&self, id: String, name: String) -> Result<()> {
+        self.storage.rename_backup(&id, &name)
+    }
+
+    pub fn delete_backup(&self, id: String) -> Result<()> {
+        self.storage.delete_backup(&id)
+    }
+
+    pub fn export_backup(&self, id: String) -> Result<String> {
+        let doc = self.storage.load_backup(&id)?;
+        Ok(serde_json::to_string_pretty(&share::export_doc(&doc, false))?)
+    }
+
+    // ── settings & themes ────────────────────────────────────────────────
+
+    pub fn settings(&self) -> Settings {
+        lock(&self.inner).settings.clone()
+    }
+
+    pub fn update_settings(&self, settings: Settings) -> Result<Settings> {
+        let mut s = settings;
+        s.font_scale = s.font_scale.clamp(0.8, 1.4);
+        s.saturation = s.saturation.clamp(0.0, 1.0);
+        s.custom_themes.iter_mut().for_each(|t| t.builtin = false);
+        self.storage.save_settings(&s)?;
+        lock(&self.inner).settings = s.clone();
+        Ok(s)
+    }
+
+    pub fn palettes(&self) -> Vec<ThemePalette> {
+        let mut all = theme::builtin_palettes();
+        all.extend(lock(&self.inner).settings.custom_themes.iter().cloned());
+        all
+    }
+
+    pub fn palette(&self, id: String) -> ThemePalette {
+        self.palettes()
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| theme::builtin_palettes().remove(0))
+    }
+
+    /// Creates a custom theme copied from `base_id` and selects it.
+    pub fn create_custom_theme(&self, base_id: String, name: String) -> Result<Settings> {
+        let base = self.palette(base_id);
+        let custom = theme::derive_custom(&base, &name);
+        let mut s = self.settings();
+        s.theme_id = custom.id.clone();
+        s.custom_themes.push(custom);
+        self.update_settings(s)
+    }
+
+    pub fn update_custom_theme(&self, palette: ThemePalette) -> Result<Settings> {
+        let mut s = self.settings();
+        let slot = s
+            .custom_themes
+            .iter_mut()
+            .find(|t| t.id == palette.id)
+            .ok_or_else(|| CoreError::Invalid("Seuls les thèmes personnalisés sont modifiables".into()))?;
+        *slot = palette;
+        self.update_settings(s)
+    }
+
+    pub fn delete_custom_theme(&self, id: String) -> Result<Settings> {
+        let mut s = self.settings();
+        s.custom_themes.retain(|t| t.id != id);
+        if s.theme_id == id {
+            s.theme_id = "dark".into();
+        }
+        if s.light_theme_id == id {
+            s.light_theme_id = "light".into();
+        }
+        if s.dark_theme_id == id {
+            s.dark_theme_id = "dark".into();
+        }
+        self.update_settings(s)
+    }
+}
+
+/// Parses Discord markdown. Returns `{"jumbo": bool, "nodes": [...]}`.
+#[uniffi::export]
+pub fn parse_markdown(text: String, title: bool) -> String {
+    let nodes = markdown::parse(&text, if title { Features::Title } else { Features::Full });
+    json!({"jumbo": !title && markdown::is_jumbo(&nodes), "nodes": nodes}).to_string()
+}
+
+/// Per-file upload check for a server boost tier (0 when unknown).
+#[uniffi::export]
+pub fn check_upload(size: u64, premium_tier: u8, files_in_message: u32) -> crate::attach::UploadCheck {
+    crate::attach::check_upload(size, premium_tier, files_in_message)
+}
+
+#[uniffi::export]
+pub fn template_json(kind: String) -> Result<String> {
+    Ok(template(&kind)?.to_string())
+}
+
+#[uniffi::export]
+pub fn is_webhook_url(url: String) -> bool {
+    webhook::parse_webhook_url(&url).is_some()
+}
+
+#[uniffi::export]
+pub fn limits() -> Limits {
+    use validate::limits as l;
+    Limits {
+        content: l::CONTENT as u32,
+        username: l::USERNAME as u32,
+        thread_name: l::THREAD_NAME as u32,
+        embeds: l::EMBEDS as u32,
+        embed_title: l::EMBED_TITLE as u32,
+        embed_description: l::EMBED_DESCRIPTION as u32,
+        fields: l::EMBED_FIELDS as u32,
+        field_name: l::FIELD_NAME as u32,
+        field_value: l::FIELD_VALUE as u32,
+        footer_text: l::FOOTER_TEXT as u32,
+        author_name: l::AUTHOR_NAME as u32,
+        embed_total: l::EMBED_TOTAL as u32,
+        v1_rows: l::V1_ROWS as u32,
+        row_width: l::ROW_WIDTH as u32,
+        button_label: l::BUTTON_LABEL as u32,
+        custom_id: l::CUSTOM_ID as u32,
+        select_options: l::SELECT_OPTIONS as u32,
+        select_placeholder: l::SELECT_PLACEHOLDER as u32,
+        option_text: l::OPTION_TEXT as u32,
+        gallery_items: l::GALLERY_ITEMS as u32,
+        section_texts: l::SECTION_TEXTS as u32,
+        v2_total_components: l::V2_TOTAL_COMPONENTS as u32,
+        v2_total_text: l::V2_TOTAL_TEXT as u32,
+        messages: l::MESSAGES as u32,
+        attachments: l::ATTACHMENTS as u32,
+    }
+}
+
+/// Number of components counted toward the V2 limit of 40.
+#[uniffi::export]
+pub fn count_components(components_json: String) -> u32 {
+    fn count(v: &Value) -> u32 {
+        get_arr(v, "components").iter().map(|c| 1 + count(c) + c.get("accessory").map(|_| 1).unwrap_or(0)).sum()
+    }
+    serde_json::from_str::<Value>(&components_json)
+        .map(|v| match v {
+            Value::Array(items) => count(&json!({"components": items})),
+            other => count(&other),
+        })
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine() -> Arc<Engine> {
+        let dir = std::env::temp_dir().join(format!("dah-engine-{}", random_key(6)));
+        Engine::new(dir.to_string_lossy().into()).unwrap()
+    }
+
+    #[test]
+    fn example_doc_is_valid() {
+        let doc = example_doc();
+        let errors: Vec<_> = validate::validate_document(&doc, false)
+            .into_iter()
+            .filter(|i| i.severity == validate::Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn all_templates_parse() {
+        for k in [
+            "embed", "field", "action_row", "button_link", "button", "string_select", "select_option", "user_select",
+            "role_select", "mentionable_select", "channel_select", "select_row", "text_display", "container",
+            "section", "thumbnail", "media_gallery", "gallery_item", "separator", "file",
+        ] {
+            template(k).unwrap();
+        }
+        assert!(template("nope").is_err());
+    }
+
+    #[test]
+    fn engine_edit_flow_and_persistence() {
+        let e = engine();
+        let s = e.reset();
+        let doc: Value = serde_json::from_str(&s.doc_json).unwrap();
+        assert_eq!(doc["messages"].as_array().unwrap().len(), 1);
+        e.set_text("/messages/0/data/content".into(), "Bonjour".into()).unwrap();
+        e.insert_template("/messages/0/data/embeds".into(), -1, "embed".into()).unwrap();
+        let s = e.add_message(true).unwrap();
+        let doc: Value = serde_json::from_str(&s.doc_json).unwrap();
+        assert_eq!(doc["messages"][1]["data"]["flags"], MESSAGE_FLAG_IS_COMPONENTS_V2);
+        let s = e.convert_to_components(0).unwrap();
+        let doc: Value = serde_json::from_str(&s.doc_json).unwrap();
+        assert_eq!(doc["messages"][0]["data"]["components"][0]["content"], "Bonjour");
+        let s = e.undo();
+        let doc: Value = serde_json::from_str(&s.doc_json).unwrap();
+        assert_eq!(doc["messages"][0]["data"]["content"], "Bonjour");
+        e.set_flag(0, 4, true).unwrap();
+        let s = e.set_flag(0, 4, false).unwrap();
+        let doc: Value = serde_json::from_str(&s.doc_json).unwrap();
+        assert!(doc["messages"][0]["data"].get("flags").is_none());
+        e.flush().unwrap();
+
+        let b = e.save_backup("Mon message".into(), None).unwrap();
+        e.reset();
+        let s = e.load_backup(b.id.clone()).unwrap();
+        assert!(s.doc_json.contains("Bonjour"));
+
+        let url = e.share_url();
+        let s = e.append_text(url).unwrap();
+        let doc: Value = serde_json::from_str(&s.doc_json).unwrap();
+        assert_eq!(doc["messages"].as_array().unwrap().len(), 4);
+
+        let json = e.message_json(0).unwrap();
+        assert!(!json.contains("_key"));
+        e.replace_message_json(0, r#"{"content":"remplacé"}"#.into()).unwrap();
+        assert!(e.snapshot().doc_json.contains("remplacé"));
+    }
+
+    #[test]
+    fn markdown_export() {
+        let out: Value = serde_json::from_str(&parse_markdown("**a** 👋".into(), false)).unwrap();
+        assert_eq!(out["nodes"][0]["t"], "b");
+        assert_eq!(out["jumbo"], false);
+        let out: Value = serde_json::from_str(&parse_markdown("🎉".into(), false)).unwrap();
+        assert_eq!(out["jumbo"], true);
+    }
+
+    #[test]
+    fn component_count() {
+        assert_eq!(count_components(r#"[{"type":17,"components":[{"type":9,"components":[{"type":10}],"accessory":{"type":11}}]}]"#.into()), 4);
+    }
+}

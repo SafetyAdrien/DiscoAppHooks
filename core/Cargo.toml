@@ -1,0 +1,46 @@
+[package]
+name = "discohook_core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Rust core of DiscoAppHooks: Discord webhook message model, validation, markdown, storage and HTTP"
+publish = false
+
+[lib]
+name = "discohook_core"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+uniffi = "=0.28.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "1"
+fancy-regex = "0.14"
+base64 = "0.22"
+url = "2"
+fastrand = "2"
+# rustls + bundled webpki roots: TLS works the same on Android 5.0 as on Android 15,
+# independent of the (often outdated) system certificate store of old devices.
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+
+# Fast-to-build, small libraries for Android debug builds (the default dev
+# profile embeds ~60 MB of debug info per ABI).
+[profile.android-dev]
+inherits = "dev"
+opt-level = 1
+debug = false
+strip = true
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

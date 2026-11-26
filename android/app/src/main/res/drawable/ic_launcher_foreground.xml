@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- chat bubble -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M34,34h40a8,8 0,0 1,8 8v22a8,8 0,0 1,-8 8H52l-12,10v-10h-6a8,8 0,0 1,-8 -8V42a8,8 0,0 1,8 -8z"/>
+    <!-- hook -->
+    <path android:fillColor="#FF5865F2"
+        android:pathData="M58,42v14a7,7 0,1 1,-14 0v-2h5v2a2,2 0,1 0,4 0V42z"/>
+    <path android:fillColor="#FF5865F2"
+        android:pathData="M40,52l6.5,-6 6.5,6z"/>
+</vector>
