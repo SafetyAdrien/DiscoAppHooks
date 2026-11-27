@@ -10,10 +10,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.shadow
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
@@ -42,7 +45,6 @@ import kotlinx.coroutines.launch
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     EDITOR("Éditeur", Icons.Rounded.EditNote),
-    PREVIEW("Aperçu", Icons.Rounded.Forum),
     BACKUPS("Sauvegardes", Icons.Rounded.Bookmarks),
     YOU("Vous", Icons.Rounded.AccountCircle),
 }
@@ -112,9 +114,10 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     }
 
     val wide = LocalConfiguration.current.screenWidthDp >= 840 || vm.settings.dualPane
-    val pager = rememberPagerState { 2 }
-    var section by remember { mutableStateOf(Tab.EDITOR) } // EDITOR = editor/preview pager
-    val current = if (section == Tab.EDITOR) (if (pager.currentPage == 0 || wide) Tab.EDITOR else Tab.PREVIEW) else section
+    var section by remember { mutableStateOf(Tab.EDITOR) }
+    val current = section
+    // The preview opens from a floating bubble (or sits beside the editor on wide screens)
+    var previewOpen by remember { mutableStateOf(false) }
 
     val focusManager = LocalFocusManager.current
     var importFor by remember { mutableStateOf<ActiveField?>(null) }
@@ -128,7 +131,6 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     var revealBots by remember { mutableIntStateOf(0) }
     val goToBots = {
         section = Tab.EDITOR
-        scope.launch { pager.animateScrollToPage(0) }
         openBoxes("connections", "bots")
         revealBots++
     }
@@ -142,9 +144,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     val imeVisible = WindowInsets.isImeVisible
     LaunchedEffect(current) { if (current != Tab.EDITOR) focusManager.clearFocus() }
 
-    BackHandler(enabled = section != Tab.EDITOR || pager.currentPage != 0) {
-        if (section != Tab.EDITOR) section = Tab.EDITOR else scope.launch { pager.animateScrollToPage(0) }
-    }
+    BackHandler(enabled = section != Tab.EDITOR) { section = Tab.EDITOR }
 
     CompositionLocalProvider(LocalDialogs provides { dialog = it }, LocalRichActions provides richActions) {
       Box(Modifier.fillMaxSize()) {
@@ -163,13 +163,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
             },
             bottomBar = {
                 if (!imeVisible) {
-                    TabBar(current, wide, vm.errorCount) { tab ->
-                        when (tab) {
-                            Tab.EDITOR -> { section = Tab.EDITOR; scope.launch { pager.animateScrollToPage(0) } }
-                            Tab.PREVIEW -> { section = Tab.EDITOR; scope.launch { pager.animateScrollToPage(1) } }
-                            else -> section = tab
-                        }
-                    }
+                    TabBar(current, vm.errorCount) { section = it }
                 }
             },
         ) { pad ->
@@ -184,13 +178,8 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                             PreviewPane(vm, Modifier.weight(1f))
                         }
                     } else {
-                        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
-                            if (page == 0) {
-                                EditorPane(vm, revealConnections = revealBots)
-                            } else {
-                                PreviewPane(vm)
-                            }
-                        }
+                        EditorPane(vm, revealConnections = revealBots)
+                        PreviewBubble(onOpen = { focusManager.clearFocus(); previewOpen = true })
                     }
                 }
             }
@@ -199,6 +188,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
       }
     }
 
+    if (previewOpen) PreviewSheet(vm) { previewOpen = false }
     importFor?.let { ImportSheet(vm, it) { importFor = null } }
     mentionFor?.let { MentionSheet(vm, it, onDismiss = { mentionFor = null }, onConnectBot = { mentionFor = null; goToBots() }) }
     emojiFor?.let { EmojiSheet(vm, it) { emojiFor = null } }
@@ -252,30 +242,18 @@ private fun Header(tab: Tab, vm: AppViewModel, onMenu: () -> Unit, onSend: () ->
             Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 16.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (tab == Tab.PREVIEW) {
-                Icon(Icons.Rounded.Tag, null, tint = dc.muted, modifier = Modifier.size(24.dp))
-                Spacer(Modifier.width(6.dp))
-            }
             Column(Modifier.weight(1f)) {
                 Text(
                     when (tab) {
                         Tab.EDITOR -> "Éditeur"
-                        Tab.PREVIEW -> "aperçu"
                         Tab.BACKUPS -> "Sauvegardes"
                         Tab.YOU -> "Vous"
                     },
                     style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                if (tab == Tab.PREVIEW) {
-                    val target = vm.targets.firstOrNull { it.enabled }
-                    Text(
-                        "${vm.messages.size} message${if (vm.messages.size > 1) "s" else ""}" + (target?.let { " · ${it.name}" } ?: ""),
-                        color = dc.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
             when (tab) {
-                Tab.EDITOR, Tab.PREVIEW -> {
+                Tab.EDITOR -> {
                     IconAction(Icons.AutoMirrored.Rounded.Undo, "Annuler", { vm.undo() }, enabled = vm.snapshot.canUndo)
                     IconAction(Icons.AutoMirrored.Rounded.Redo, "Rétablir", { vm.redo() }, enabled = vm.snapshot.canRedo)
                     IconAction(Icons.Rounded.MoreHoriz, "Plus", onMenu, background = dc.bgSecondary)
@@ -297,13 +275,12 @@ private fun Header(tab: Tab, vm: AppViewModel, onMenu: () -> Unit, onSend: () ->
 
 /** Discord mobile bottom tab bar. */
 @Composable
-private fun TabBar(current: Tab, wide: Boolean, errors: Int, onSelect: (Tab) -> Unit) {
+private fun TabBar(current: Tab, errors: Int, onSelect: (Tab) -> Unit) {
     val dc = Dc.c
     Column(Modifier.fillMaxWidth().background(dc.bgSecondaryAlt)) {
         HorizontalDivider(color = dc.divider)
         Row(Modifier.fillMaxWidth().height(60.dp)) {
             for (tab in Tab.entries) {
-                if (wide && tab == Tab.PREVIEW) continue
                 val selected = tab == current
                 Column(
                     Modifier.weight(1f).fillMaxHeight().combinedClickable(onClick = { onSelect(tab) }),
@@ -330,3 +307,129 @@ private fun TabBar(current: Tab, wide: Boolean, errors: Int, onSelect: (Tab) -> 
         }
     }
 }
+
+/**
+ * Floating preview button: drag it anywhere; dropped against a side it
+ * tucks into the edge, leaving a small arrow tab to bring it back.
+ */
+@Composable
+private fun PreviewBubble(onOpen: () -> Unit) {
+    val dc = Dc.c
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val w = with(density) { maxWidth.toPx() }
+        val h = with(density) { maxHeight.toPx() }
+        val size = with(density) { 56.dp.toPx() }
+        val margin = with(density) { 14.dp.toPx() }
+        val tab = with(density) { 26.dp.toPx() }
+        // side: 1 = right, -1 = left ; docked = tucked into that edge
+        var side by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(1) }
+        var docked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        var yFrac by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.72f) }
+        val restX = if (side > 0) w - size - margin else margin
+        val x = remember { androidx.compose.animation.core.Animatable(restX) }
+        val y = remember { androidx.compose.animation.core.Animatable(yFrac * (h - size)) }
+        val scope = rememberCoroutineScope()
+        LaunchedEffect(w, h) { x.snapTo(if (side > 0) w - size - margin else margin); y.snapTo(yFrac * (h - size)) }
+        val spring = androidx.compose.animation.core.spring<Float>(dampingRatio = 0.75f, stiffness = 500f)
+
+        androidx.compose.animation.AnimatedVisibility(
+            !docked,
+            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.6f),
+            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.6f),
+            modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset(x.value.toInt(), y.value.toInt()) },
+        ) {
+            Box(
+                Modifier
+                    .size(56.dp)
+                    .shadow(10.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(dc.brand)
+                    .pointerInput(w, h) {
+                        detectDragGestures(
+                            onDragEnd = {
+                                yFrac = (y.value / (h - size)).coerceIn(0f, 1f)
+                                val left = x.value < (w - size) / 2
+                                side = if (left) -1 else 1
+                                // pushed past the edge → tucked away
+                                val tuck = x.value < -size * 0.25f || x.value > w - size * 0.75f
+                                scope.launch {
+                                    if (tuck) {
+                                        x.animateTo(if (left) -size else w, spring); docked = true
+                                    } else {
+                                        x.animateTo(if (left) margin else w - size - margin, spring)
+                                    }
+                                }
+                            },
+                        ) { change, drag ->
+                            change.consume()
+                            scope.launch {
+                                x.snapTo((x.value + drag.x).coerceIn(-size, w))
+                                y.snapTo((y.value + drag.y).coerceIn(0f, h - size))
+                            }
+                        }
+                    }
+                    .clickable(onClick = onOpen),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Rounded.Visibility, "Aperçu", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(26.dp)) }
+        }
+        // Tucked: arrow tab on the edge
+        androidx.compose.animation.AnimatedVisibility(
+            docked,
+            enter = androidx.compose.animation.slideInHorizontally { if (side > 0) it else -it },
+            exit = androidx.compose.animation.slideOutHorizontally { if (side > 0) it else -it },
+            modifier = Modifier.offset {
+                androidx.compose.ui.unit.IntOffset((if (side > 0) w - tab else 0f).toInt(), y.value.toInt())
+            },
+        ) {
+            val shape = if (side > 0) androidx.compose.foundation.shape.RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+            else androidx.compose.foundation.shape.RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp)
+            Box(
+                Modifier.size(26.dp, 56.dp).shadow(6.dp, shape).clip(shape).background(dc.brand)
+                    .clickable {
+                        docked = false
+                        scope.launch { x.animateTo(if (side > 0) w - size - margin else margin, spring) }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (side > 0) Icons.AutoMirrored.Rounded.KeyboardArrowLeft else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    "Afficher le bouton d'aperçu", tint = androidx.compose.ui.graphics.Color.White,
+                )
+            }
+        }
+    }
+}
+
+/** The preview, full height, opened from the bubble. */
+@Composable
+private fun PreviewSheet(vm: AppViewModel, onDismiss: () -> Unit) {
+    val dc = Dc.c
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = dc.bgPrimary,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 4.dp).size(36.dp, 4.dp).clip(CircleShape).background(dc.interactive.copy(alpha = 0.4f)))
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f)) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Tag, null, tint = dc.muted, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("aperçu", style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                    Text(
+                        "${vm.messages.size} message${if (vm.messages.size > 1) "s" else ""} · ${vm.previewProfile.name}",
+                        color = dc.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconAction(Icons.Rounded.Close, "Fermer l'aperçu", onDismiss)
+            }
+            HorizontalDivider(color = dc.divider)
+            PreviewPane(vm, Modifier.weight(1f))
+        }
+    }
+}
+

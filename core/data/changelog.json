@@ -1,6 +1,21 @@
 {
   "versions": [
     {
+      "version": "beta-0.4",
+      "date": "2026-11-27",
+      "title": "Sondages, modaux et aperçu flottant",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Sondages natifs Discord dans les messages classiques : question, jusqu'à 10 réponses avec emoji, durée de 1 h à 2 semaines, choix multiples ; l'aperçu reproduit le rendu de Discord, vote et résultats compris." },
+        { "kind": "feature", "text": "Modaux : un bouton peut ouvrir un formulaire (texte court, paragraphe, menu déroulant, texte) ; rendu réel dans l'éditeur et dans l'aperçu, et JSON prêt à l'emploi pour ton bot (réponse d'interaction)." },
+        { "kind": "change", "text": "L'aperçu devient une bulle flottante : déplace-la où tu veux, ou range-la contre le bord de l'écran (une flèche la fait revenir). L'onglet Aperçu disparaît." },
+        { "kind": "change", "text": "L'aperçu et le profil des messages affichent le vrai profil : celui du webhook, ou celui de ton bot quand tu envoies avec lui (le message envoyé par le bot porte désormais son nom et son avatar)." },
+        { "kind": "visual", "text": "Boutons et menus déroulants avec le vrai rayon de courbure de Discord (8 px)." },
+        { "kind": "fix", "text": "Un message tout juste ajouté n'est plus encadré en rouge avec « 1 erreur à corriger » : les erreurs apparaissent une fois que tu commences à le remplir." },
+        { "kind": "fix", "text": "Plus de scintillement après un glisser-déposer : les éléments glissent à leur nouvelle place sans être recréés." }
+      ]
+    },
+    {
       "version": "beta-0.3",
       "date": "2026-11-27",
       "title": "Envoi avec le bot et éditeur plus compact",

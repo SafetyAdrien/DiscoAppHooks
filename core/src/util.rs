@@ -92,7 +92,7 @@ pub fn strip_private(v: &mut Value) {
 
 /// Array names whose object elements receive a stable `_key` so the UI can
 /// keep per-item state (collapsed, text cursor) across reorders.
-const KEYED_ARRAYS: &[&str] = &["messages", "embeds", "fields", "components", "options", "items", "_files"];
+const KEYED_ARRAYS: &[&str] = &["messages", "embeds", "fields", "components", "options", "items", "_files", "answers"];
 
 /// Ensures each element of a keyed array has a `_key` (or `_id` for messages).
 /// With `regenerate`, existing keys are replaced (used when duplicating).

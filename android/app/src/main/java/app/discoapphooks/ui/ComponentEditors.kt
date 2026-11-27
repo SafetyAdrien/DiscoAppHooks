@@ -328,6 +328,7 @@ fun ButtonFields(vm: AppViewModel, p: String, b: JsonObject) {
         Hint("Nécessite un webhook créé par ton bot, qui recevra l'interaction.", color = dc.warning)
     }
     DSwitch("Désactivé", b.bool("disabled") == true, { vm.setBool("$p/disabled", it) })
+    if (style != BS.LINK && style != BS.PREMIUM) ModalSection(vm, p, b)
 }
 
 /** Unicode emoji, `<:name:id>` / `<a:name:id>` or a bare id. */

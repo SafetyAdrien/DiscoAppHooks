@@ -510,6 +510,7 @@ fun MessageEditor(vm: AppViewModel, index: Int, m: JsonObject, count: Int, handl
         FilesBox(vm, index, m.key, d, data)
         if (!v2) {
             EmbedsSection(vm, d, data)
+            PollBox(vm, m.key, d, data)
             ActionRowsV1Section(vm, d, data)
         } else {
             ComponentsV2Section(vm, d, data)
@@ -529,12 +530,12 @@ private fun messageSubtitle(data: JsonObject): String {
 @Composable
 private fun ProfileBox(vm: AppViewModel, key: String, d: String, data: JsonObject) {
     // Without overrides, Discord uses the webhook's own profile.
-    val hook = vm.targets.firstOrNull { it.enabled } ?: vm.targets.firstOrNull()
+    val hook = vm.previewProfile.takeIf { vm.targets.isNotEmpty() || vm.hasBot }
     val name = data.str("username")?.takeIf { it.isNotBlank() }
     val avatar = data.str("avatar_url")?.takeIf { it.isNotBlank() }
     DBox(
         "$key-profile", "Profil",
-        subtitle = name ?: hook?.name?.let { "$it (profil du webhook)" } ?: "Nom et avatar du webhook par défaut",
+        subtitle = name ?: hook?.name?.let { "$it (profil par défaut)" } ?: "Nom et avatar du webhook par défaut",
         issuePath = "$d/username",
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

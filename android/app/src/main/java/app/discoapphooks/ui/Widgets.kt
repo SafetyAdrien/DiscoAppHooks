@@ -33,6 +33,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import kotlinx.coroutines.launch
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -433,8 +439,11 @@ private val boxOpenStates = androidx.compose.runtime.snapshots.SnapshotStateMap<
 fun openBoxes(vararg keys: String) { for (k in keys) boxOpenStates[k] = true }
 
 /**
- * Drag & drop list of boxes. Each move is applied to the document as one
- * undo step when the item is dropped.
+ * Drag & drop list of boxes (long press on a header). Each move is applied
+ * to the document as one undo step when the item is dropped.
+ *
+ * Items are keyed by their stable editor key, so after a drop they move to
+ * their new place without being recreated: no flash, no image reload.
  */
 @Composable
 fun <T> ReorderBoxes(
@@ -446,17 +455,106 @@ fun <T> ReorderBoxes(
     content: @Composable (index: Int, item: T, handle: Modifier, dragging: Boolean) -> Unit,
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    sh.calvin.reorderable.ReorderableColumn(
-        list = items,
-        onSettle = { from, to -> if (from != to) vm.move(arrayPath, from, to) },
-        verticalArrangement = Arrangement.spacedBy(spacing),
-        onMove = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove) },
-    ) { index, item, dragging ->
-        key(itemKey(item)) {
-            val handle = Modifier.longPressDraggableHandle(
-                onDragStarted = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
-            )
-            content(index, item, handle, dragging)
+    val scope = rememberCoroutineScope()
+    val spacingPx = with(androidx.compose.ui.platform.LocalDensity.current) { spacing.toPx() }
+    val keys = items.map(itemKey)
+    val latestKeys by rememberUpdatedState(keys)
+    // Layout of every item in the column: key → (top, height)
+    val bounds = remember { mutableMapOf<String, Pair<Float, Int>>() }
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    // Dropped item: glides from where it was released to its new slot.
+    val settle = remember { androidx.compose.animation.core.Animatable(0f) }
+    var settlingKey by remember { mutableStateOf<String?>(null) }
+
+    fun targetIndex(): Int {
+        val k = draggingKey ?: return -1
+        val from = latestKeys.indexOf(k)
+        val (top, height) = bounds[k] ?: return from
+        val center = top + dragOffset + height / 2f
+        var to = from
+        latestKeys.forEachIndexed { i, other ->
+            if (other == k) return@forEachIndexed
+            val (t, hgt) = bounds[other] ?: return@forEachIndexed
+            val mid = t + hgt / 2f
+            if (i > from && center > mid) to = maxOf(to, i)
+            if (i < from && center < mid) to = minOf(to, i)
+        }
+        return to
+    }
+
+    val from = draggingKey?.let { keys.indexOf(it) } ?: -1
+    val to = if (from >= 0) targetIndex() else -1
+    val draggedHeight = draggingKey?.let { bounds[it]?.second }?.toFloat() ?: 0f
+    var lastTarget by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(to) {
+        if (to >= 0 && lastTarget >= 0 && to != lastTarget) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+        lastTarget = to
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+        items.forEachIndexed { index, item ->
+            val k = keys[index]
+            key(k) {
+                val isDragging = k == draggingKey
+                // Neighbours make room for the dragged item.
+                val shiftTarget = when {
+                    from < 0 || isDragging -> 0f
+                    index in (from + 1)..to -> -(draggedHeight + spacingPx)
+                    index in to until from -> draggedHeight + spacingPx
+                    else -> 0f
+                }
+                val shift by animateFloatAsState(
+                    shiftTarget,
+                    // back to 0 instantly when the drop reorders the list (the layout moved them)
+                    animationSpec = if (from < 0) androidx.compose.animation.core.snap() else androidx.compose.animation.core.spring(stiffness = 600f),
+                    label = "shift",
+                )
+                val handle = Modifier.pointerInput(k) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            draggingKey = k; dragOffset = 0f
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        },
+                        onDragEnd = {
+                            val f = latestKeys.indexOf(k)
+                            val t = targetIndex()
+                            if (f >= 0 && t >= 0 && t != f) {
+                                // where the item is now vs. where its slot will be
+                                val (top, h) = bounds[k] ?: (0f to 0)
+                                val (tTop, tH) = bounds[latestKeys[t]] ?: (0f to 0)
+                                val newTop = if (t > f) tTop + tH - h else tTop
+                                val start = top + dragOffset - newTop
+                                draggingKey = null; dragOffset = 0f
+                                settlingKey = k
+                                scope.launch { settle.snapTo(start); settle.animateTo(0f, androidx.compose.animation.core.spring(stiffness = 700f)); settlingKey = null }
+                                vm.move(arrayPath, f, t)
+                            } else {
+                                settlingKey = k
+                                val start = dragOffset
+                                draggingKey = null; dragOffset = 0f
+                                scope.launch { settle.snapTo(start); settle.animateTo(0f, androidx.compose.animation.core.spring(stiffness = 700f)); settlingKey = null }
+                            }
+                        },
+                        onDragCancel = { draggingKey = null; dragOffset = 0f },
+                    ) { change, amount ->
+                        change.consume()
+                        dragOffset += amount.y
+                    }
+                }
+                Box(
+                    Modifier
+                        .onGloballyPositioned { bounds[k] = it.positionInParent().y to it.size.height }
+                        .zIndex(if (isDragging || k == settlingKey) 1f else 0f)
+                        .graphicsLayer {
+                            translationY = when {
+                                isDragging -> dragOffset
+                                k == settlingKey -> settle.value
+                                else -> shift
+                            }
+                        },
+                ) { content(index, item, handle, isDragging) }
+            }
         }
     }
 }

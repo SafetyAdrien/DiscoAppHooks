@@ -90,15 +90,16 @@ val LocalOpenImage = staticCompositionLocalOf<(Any?) -> Unit> { {} }
 fun PreviewPane(vm: AppViewModel, modifier: Modifier = Modifier) {
     val dc = Dc.c
     var viewing by remember { mutableStateOf<Any?>(null) }
+    var modal by remember { mutableStateOf<JsonObject?>(null) }
     val messages = vm.messages
-    val fallback = vm.targets.firstOrNull { it.enabled }
-    CompositionLocalProvider(LocalOpenImage provides { viewing = it }) {
+    val profile = vm.previewProfile
+    CompositionLocalProvider(LocalOpenImage provides { viewing = it }, LocalOpenModal provides { modal = it }) {
         LazyColumn(
             modifier.fillMaxSize().background(dc.bgPrimary),
             contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
         ) {
             itemsIndexed(messages, key = { _, m -> m.key }) { i, m ->
-                MessagePreview(m, messages.getOrNull(i - 1), fallback, vm.settings.messageDisplay, vm.settings.compactAvatars)
+                MessagePreview(m, messages.getOrNull(i - 1), profile, vm.settings.messageDisplay, vm.settings.compactAvatars)
             }
             if (messages.isEmpty()) {
                 item {
@@ -107,6 +108,7 @@ fun PreviewPane(vm: AppViewModel, modifier: Modifier = Modifier) {
             }
         }
     }
+    modal?.let { DiscordModal(it, profile.name, profile.avatarUrl) { modal = null } }
     viewing?.let { model ->
         Dialog(onDismissRequest = { viewing = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(
@@ -125,7 +127,8 @@ private val renderTime = System.currentTimeMillis()
 fun MessagePreview(
     m: JsonObject,
     previous: JsonObject?,
-    fallback: WebhookTarget?,
+    /** Profile Discord shows without overrides (webhook, or the bot). */
+    fallback: AppViewModel.Profile?,
     display: MessageDisplay,
     compactAvatars: Boolean,
 ) {
@@ -186,6 +189,7 @@ fun MessagePreview(
                 MessageAttachments(data, resolver, v2)
                 if (!v2) {
                     EmbedList(data.arr("embeds"), resolver, scale)
+                    data.child("poll")?.let { PollPreview(it, scale) }
                     for (row in data.arr("components")) ActionRowPreview(row, scale)
                 } else {
                     for (c in data.arr("components")) V2Component(c, resolver, scale)
@@ -529,13 +533,17 @@ fun ButtonPreview(b: JsonObject, scale: Float) {
     // Grey buttons (secondary, link) use the theme's strong text colour so
     // they stay readable on light themes; coloured ones are always white.
     val fg = if (style == BS.SECONDARY || style == BS.LINK || style !in BS.PRIMARY..BS.PREMIUM) dc.header else Color.White
+    val openModal = LocalOpenModal.current
+    val modal = b.child("_modal")
     Row(
         Modifier
             .heightIn(min = 32.dp)
-            .clip(Shapes.sm)
+            .clip(ComponentShape)
             .background(if (disabled) bg.copy(alpha = 0.5f) else bg)
-            .clickable(enabled = style == BS.LINK && !disabled) { b.str("url")?.let { runCatching { uri.openUri(it) } } }
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .clickable(enabled = !disabled && (style == BS.LINK || modal != null)) {
+                if (style == BS.LINK) b.str("url")?.let { runCatching { uri.openUri(it) } } else modal?.let(openModal)
+            }
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         b.child("emoji")?.let { EmojiView(it, 18.dp); if (b.str("label") != null) Spacer(Modifier.width(6.dp)) }
@@ -578,10 +586,11 @@ private fun SelectPreview(s: JsonObject, scale: Float) {
         Modifier
             .widthIn(max = 400.dp)
             .fillMaxWidth()
-            .clip(Shapes.sm)
+            .heightIn(min = 40.dp)
+            .clip(ComponentShape)
             .background(dc.bgTertiary)
-            .border(1.dp, dc.border, Shapes.sm)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .border(1.dp, dc.border, ComponentShape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

@@ -98,6 +98,8 @@ pub struct Engine {
     guilds: Mutex<std::collections::HashMap<String, crate::bot::GuildData>>,
     /// Bot webhook per channel (channel id → (webhook id, token)), for "send with the bot"
     bot_webhooks: Mutex<std::collections::HashMap<String, (String, String)>>,
+    /// The connected bot's profile (name, avatar), for bot sends
+    bot_profile: Mutex<Option<BotUser>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -162,6 +164,24 @@ pub fn template(kind: &str) -> Result<Value> {
         "gallery_item" => json!({"media": {"url": "https://cdn.discordapp.com/embed/avatars/2.png"}}),
         "separator" => json!({"type": ct::SEPARATOR, "divider": true, "spacing": 1}),
         "file" => json!({"type": ct::FILE, "file": {"url": "attachment://"}}),
+        // Native poll and its answers
+        "poll" => json!({"question": {"text": "Ta question ?"}, "answers": [
+            {"poll_media": {"text": "Oui", "emoji": {"name": "👍"}}},
+            {"poll_media": {"text": "Non", "emoji": {"name": "👎"}}}
+        ], "duration": 24, "allow_multiselect": false, "layout_type": 1}),
+        "poll_answer" => json!({"poll_media": {"text": "Réponse"}}),
+        // Modal opened by a button (shown by the user's bot)
+        "modal" => json!({"title": "Formulaire", "custom_id": format!("modal_{}", random_key(6).to_lowercase()), "components": [
+            template("modal_short")?
+        ]}),
+        "modal_short" => json!({"type": 18, "label": "Ton pseudo", "component": {
+            "type": 4, "custom_id": format!("input_{}", random_key(4).to_lowercase()), "style": 1, "required": true, "placeholder": "Écris ici…"}}),
+        "modal_paragraph" => json!({"type": 18, "label": "Ton message", "component": {
+            "type": 4, "custom_id": format!("input_{}", random_key(4).to_lowercase()), "style": 2, "required": false, "max_length": 1000}}),
+        "modal_select" => json!({"type": 18, "label": "Ton choix", "component": {
+            "type": ct::STRING_SELECT, "custom_id": format!("select_{}", random_key(4).to_lowercase()), "placeholder": "Choisis une option",
+            "options": [{"label": "Option 1", "value": "option_1"}, {"label": "Option 2", "value": "option_2"}]}}),
+        "modal_text" => json!({"type": ct::TEXT_DISPLAY, "content": "Un texte d'explication **en markdown**"}),
         other => return Err(CoreError::Invalid(format!("Modèle inconnu : {other}"))),
     })
 }
@@ -323,6 +343,7 @@ impl Engine {
             bot_token: Mutex::new(storage.load_bot_token()),
             guilds: Mutex::new(Default::default()),
             bot_webhooks: Mutex::new(Default::default()),
+            bot_profile: Mutex::new(None),
             storage,
         }))
     }
@@ -505,6 +526,7 @@ impl Engine {
         *lock(&self.bot_token) = Some(token);
         lock(&self.guilds).clear();
         lock(&self.bot_webhooks).clear();
+        *lock(&self.bot_profile) = None;
         Ok(user)
     }
 
@@ -512,7 +534,11 @@ impl Engine {
     pub fn bot_user(&self) -> Result<Option<BotUser>> {
         let token = lock(&self.bot_token).clone();
         match token {
-            Some(t) => bot::fetch_bot_user(&t).map(Some),
+            Some(t) => {
+                let u = bot::fetch_bot_user(&t)?;
+                *lock(&self.bot_profile) = Some(u.clone());
+                Ok(Some(u))
+            }
             None => Ok(None),
         }
     }
@@ -532,6 +558,7 @@ impl Engine {
         *lock(&self.bot_token) = None;
         lock(&self.guilds).clear();
         lock(&self.bot_webhooks).clear();
+        *lock(&self.bot_profile) = None;
         Ok(())
     }
 
@@ -586,6 +613,20 @@ impl Engine {
             .ok_or_else(|| CoreError::Invalid("Élément introuvable".into()))?;
         strip_private(&mut v);
         Ok(serde_json::to_string_pretty(&v)?)
+    }
+
+    /// Interaction response a bot sends to open the modal of the button at
+    /// `button_path` (`{"type": 9, "data": modal}`), pretty-printed.
+    pub fn modal_response_json(&self, button_path: String) -> Result<String> {
+        let inner = lock(&self.inner);
+        let mut modal = inner
+            .editor
+            .doc
+            .pointer(&format!("{button_path}/_modal"))
+            .cloned()
+            .ok_or_else(|| CoreError::Invalid("Ce bouton n'a pas de modal".into()))?;
+        strip_private(&mut modal);
+        Ok(serde_json::to_string_pretty(&json!({ "type": 9, "data": modal }))?)
     }
 
     /// Replaces an element from JSON, keeping its editor key (so the box
@@ -794,7 +835,26 @@ impl Engine {
         let kind = lock(&self.guilds)
             .get(&guild_id)
             .and_then(|g| g.channels.iter().find(|c| c.id == channel_id).map(|c| c.kind));
-        let p = build_payload(&msg, true, None);
+        let mut p = build_payload(&msg, true, None);
+        // Without a custom name / avatar, the message shows the bot's own profile
+        // (not the generic "DiscoAppHooks" webhook) — like the preview.
+        let me = match lock(&self.bot_profile).clone() {
+            Some(u) => u,
+            None => {
+                let u = bot::fetch_bot_user(&token)?;
+                *lock(&self.bot_profile) = Some(u.clone());
+                u
+            }
+        };
+        if let Some(body) = p.body.as_object_mut() {
+            let lower = me.name.to_lowercase();
+            if !body.contains_key("username") && !lower.contains("discord") && !lower.contains("clyde") {
+                body.insert("username".into(), json!(me.name));
+            }
+            if !body.contains_key("avatar_url") {
+                body.insert("avatar_url".into(), json!(me.avatar_url.replace("size=64", "size=256")));
+            }
+        }
         if p.edit_message_id.is_some() {
             return Err(CoreError::Invalid(
                 "Ce message modifie un message existant : envoie-le avec le webhook qui en est l'auteur.".into(),
@@ -809,7 +869,6 @@ impl Engine {
         let (wid, wtoken) = match cached {
             Some(w) => w,
             None => {
-                let me = bot::fetch_bot_user(&token)?;
                 let w = bot::channel_webhook(&token, &channel_id, &me.id)?;
                 lock(&self.bot_webhooks).insert(channel_id.clone(), w.clone());
                 w

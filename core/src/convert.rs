@@ -145,6 +145,19 @@ pub fn build_payload(message: &Value, application_owned: bool, fallback_thread: 
             body.insert("embeds".into(), Value::Array(embeds));
         }
     }
+    // Native poll (new messages only: Discord can't edit a poll)
+    if !editing && !v2 {
+        if let Some(poll) = data.get("poll").filter(|p| p.is_object()) {
+            let mut poll = poll.clone();
+            strip_private(&mut poll);
+            if let Some(map) = poll.as_object_mut() {
+                map.entry("duration").or_insert(json!(24));
+                map.entry("layout_type").or_insert(json!(1));
+                map.entry("allow_multiselect").or_insert(json!(false));
+            }
+            body.insert("poll".into(), poll);
+        }
+    }
     let mut components = get_arr(data, "components").to_vec();
     components.iter_mut().for_each(strip_private);
     if editing || !components.is_empty() {
@@ -288,6 +301,17 @@ pub fn message_from_api(msg: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sends_polls_without_editor_keys() {
+        let msg = json!({"data":{"poll":{"question":{"text":"Q"},"answers":[{"_key":"k","poll_media":{"text":"A"}}]}}});
+        let p = build_payload(&msg, false, None);
+        assert_eq!(p.body["poll"]["answers"][0], json!({"poll_media":{"text":"A"}}));
+        assert_eq!(p.body["poll"]["duration"], json!(24));
+        // never on edits
+        let edit = json!({"reference":"https://discord.com/channels/1/2/3","data":{"poll":{"question":{"text":"Q"},"answers":[]}}});
+        assert!(build_payload(&edit, false, None).body.get("poll").is_none());
+    }
 
     #[test]
     fn converts_embed_to_container() {

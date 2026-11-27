@@ -48,6 +48,16 @@ pub mod limits {
     pub const V2_TOTAL_TEXT: usize = 4000;
     pub const MEDIA_DESCRIPTION: usize = 1024;
     pub const ATTACHMENTS: usize = 10;
+    pub const POLL_QUESTION: usize = 300;
+    pub const POLL_ANSWERS: usize = 10;
+    pub const POLL_ANSWER: usize = 55;
+    /// Poll duration in hours (Discord: up to 32 days)
+    pub const POLL_MAX_HOURS: u64 = 768;
+    pub const MODAL_TITLE: usize = 45;
+    pub const MODAL_COMPONENTS: usize = 5;
+    pub const MODAL_LABEL: usize = 45;
+    pub const MODAL_DESCRIPTION: usize = 100;
+    pub const TEXT_INPUT_MAX: u64 = 4000;
 }
 use limits as L;
 
@@ -135,6 +145,16 @@ fn validate_message(cx: &mut Ctx, base: &str, msg: &Value) {
     let content = get_str(data, "content").filter(|s| !s.trim().is_empty());
     let embeds = get_arr(data, "embeds");
     let components = get_arr(data, "components");
+    let poll = data.get("poll").filter(|p| p.is_object());
+    if let Some(poll) = poll {
+        validate_poll(cx, &format!("{d}/poll"), poll);
+        if v2 {
+            cx.err(format!("{d}/poll"), "Un sondage n'est pas compatible avec Components V2");
+        }
+        if msg.get("reference").is_some() {
+            cx.err(format!("{d}/poll"), "Un sondage ne peut pas être ajouté à un message existant (Discord ne permet pas de le modifier)");
+        }
+    }
 
     if v2 {
         if content.is_some() {
@@ -159,7 +179,7 @@ fn validate_message(cx: &mut Ctx, base: &str, msg: &Value) {
         }
     } else {
         cx.max_len(format!("{d}/content"), content, L::CONTENT, "Contenu");
-        if content.is_none() && embeds.is_empty() && components.is_empty() && files == 0 {
+        if content.is_none() && embeds.is_empty() && components.is_empty() && files == 0 && poll.is_none() {
             cx.err(format!("{d}/content"), "Le message est vide");
         }
         if embeds.len() > L::EMBEDS {
@@ -183,6 +203,81 @@ fn validate_message(cx: &mut Ctx, base: &str, msg: &Value) {
                 continue;
             }
             validate_component(cx, &p, c, false, None, &mut t, &mut x);
+        }
+    }
+}
+
+fn validate_poll(cx: &mut Ctx, p: &str, poll: &Value) {
+    let question = poll.get("question").and_then(|q| get_str(q, "text")).unwrap_or("");
+    if question.trim().is_empty() {
+        cx.err(format!("{p}/question/text"), "Le sondage a besoin d'une question");
+    }
+    cx.max_len(format!("{p}/question/text"), Some(question), L::POLL_QUESTION, "Question");
+    let answers = get_arr(poll, "answers");
+    if answers.is_empty() {
+        cx.err(format!("{p}/answers"), "Ajoute au moins une réponse");
+    }
+    if answers.len() > L::POLL_ANSWERS {
+        cx.err(format!("{p}/answers"), format!("Maximum {} réponses", L::POLL_ANSWERS));
+    }
+    for (i, a) in answers.iter().enumerate() {
+        let path = format!("{p}/answers/{i}/poll_media/text");
+        let text = a.get("poll_media").and_then(|m| get_str(m, "text")).unwrap_or("");
+        if text.trim().is_empty() {
+            cx.err(&path, "Réponse vide");
+        }
+        cx.max_len(path, Some(text), L::POLL_ANSWER, "Réponse");
+    }
+    let hours = get_u64(poll, "duration").unwrap_or(24);
+    if hours == 0 || hours > L::POLL_MAX_HOURS {
+        cx.err(format!("{p}/duration"), "Durée : de 1 heure à 32 jours");
+    }
+}
+
+/// Modal shown by a bot when the button is clicked (`_modal`, editor-only).
+fn validate_modal(cx: &mut Ctx, p: &str, m: &Value) {
+    let title = get_str(m, "title").unwrap_or("");
+    if title.trim().is_empty() {
+        cx.err(format!("{p}/title"), "Le modal a besoin d'un titre");
+    }
+    cx.max_len(format!("{p}/title"), Some(title), L::MODAL_TITLE, "Titre du modal");
+    let items = get_arr(m, "components");
+    if items.is_empty() || items.len() > L::MODAL_COMPONENTS {
+        cx.err(format!("{p}/components"), format!("Un modal contient de 1 à {} éléments", L::MODAL_COMPONENTS));
+    }
+    for (i, it) in items.iter().enumerate() {
+        let ip = format!("{p}/components/{i}");
+        match get_u64(it, "type") {
+            Some(ct::TEXT_DISPLAY) => {
+                if get_str(it, "content").map(|c| c.trim().is_empty()).unwrap_or(true) {
+                    cx.err(format!("{ip}/content"), "Texte vide");
+                }
+            }
+            Some(18) => {
+                let label = get_str(it, "label").unwrap_or("");
+                if label.trim().is_empty() {
+                    cx.err(format!("{ip}/label"), "Libellé requis");
+                }
+                cx.max_len(format!("{ip}/label"), Some(label), L::MODAL_LABEL, "Libellé");
+                cx.max_len(format!("{ip}/description"), get_str(it, "description"), L::MODAL_DESCRIPTION, "Description");
+                let inner = it.get("component").cloned().unwrap_or(Value::Null);
+                if get_u64(&inner, "type") == Some(4) {
+                    let (min, max) = (get_u64(&inner, "min_length"), get_u64(&inner, "max_length"));
+                    if max.map(|m| m == 0 || m > L::TEXT_INPUT_MAX).unwrap_or(false) || min.map(|m| m > L::TEXT_INPUT_MAX).unwrap_or(false) {
+                        cx.err(format!("{ip}/component/max_length"), "Longueur : de 0 à 4000 caractères");
+                    }
+                    if let (Some(a), Some(b)) = (min, max) {
+                        if a > b {
+                            cx.err(format!("{ip}/component/min_length"), "Le minimum dépasse le maximum");
+                        }
+                    }
+                } else if get_u64(&inner, "type") == Some(ct::STRING_SELECT) {
+                    if get_arr(&inner, "options").is_empty() {
+                        cx.err(format!("{ip}/component/options"), "Ajoute au moins une option");
+                    }
+                }
+            }
+            _ => cx.err(&ip, "Élément de modal inconnu"),
         }
     }
 }
@@ -389,6 +484,9 @@ fn validate_component(
 }
 
 fn validate_button(cx: &mut Ctx, p: &str, b: &Value) {
+    if let Some(m) = b.get("_modal").filter(|m| m.is_object()) {
+        validate_modal(cx, &format!("{p}/_modal"), m);
+    }
     let style = get_u64(b, "style").unwrap_or(0);
     let label = get_str(b, "label");
     cx.max_len(format!("{p}/label"), label, L::BUTTON_LABEL, "Libellé");
@@ -491,6 +589,27 @@ mod tests {
 
     fn issues(doc: Value) -> Vec<Issue> {
         validate_document(&doc, false)
+    }
+
+    #[test]
+    fn polls_count_as_content_and_are_checked() {
+        let ok = issues(json!({"messages":[{"data":{"poll":{"question":{"text":"Q ?"},"answers":[{"poll_media":{"text":"A"}}],"duration":24}}}]}));
+        assert!(ok.iter().all(|i| i.severity != Severity::Error), "{ok:?}");
+        let bad = issues(json!({"messages":[{"data":{"poll":{"question":{"text":""},"answers":[{"poll_media":{"text":""}}],"duration":999}}}]}));
+        let paths: Vec<_> = bad.iter().map(|i| i.path.as_str()).collect();
+        assert!(paths.contains(&"/messages/0/data/poll/question/text"));
+        assert!(paths.contains(&"/messages/0/data/poll/answers/0/poll_media/text"));
+        assert!(paths.contains(&"/messages/0/data/poll/duration"));
+    }
+
+    #[test]
+    fn checks_button_modals() {
+        let doc = json!({"messages":[{"data":{"components":[{"type":1,"components":[{"type":2,"style":1,"label":"Go","custom_id":"go",
+            "_modal":{"title":"","components":[{"type":18,"label":"Nom","component":{"type":4,"custom_id":"n","style":1,"min_length":10,"max_length":5}}]}}]}]}}]});
+        let paths: Vec<_> = issues(doc).into_iter().map(|i| i.path).collect();
+        let base = "/messages/0/data/components/0/components/0/_modal";
+        assert!(paths.contains(&format!("{base}/title")));
+        assert!(paths.contains(&format!("{base}/components/0/component/min_length")));
     }
 
     #[test]

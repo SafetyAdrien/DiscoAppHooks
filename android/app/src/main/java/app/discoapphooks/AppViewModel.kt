@@ -78,13 +78,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 16)
     private var flushJob: Job? = null
 
+    /**
+     * Messages just added and not edited yet (key → data at creation): a
+     * brand-new message is empty on purpose, so its "empty message" errors
+     * stay hidden until the user starts filling it (Discord would still
+     * refuse it at send time).
+     */
+    private val freshMessages = mutableMapOf<String, String>()
+
+    /** Issues shown in the editor (fresh messages excluded). */
+    var shownIssues: List<Issue> by mutableStateOf(emptyList()); private set
+
     init {
         applySnapshot(snapshot, schedule = false)
     }
 
     val messages: List<JsonObject> get() = doc.arr("messages")
-    val errorCount: Int get() = snapshot.issues.count { it.severity == Severity.ERROR }
-    val warningCount: Int get() = snapshot.issues.count { it.severity == Severity.WARNING }
+    val errorCount: Int get() = shownIssues.count { it.severity == Severity.ERROR }
+    val warningCount: Int get() = shownIssues.count { it.severity == Severity.WARNING }
 
     fun toast(msg: String) {
         toasts.tryEmit(msg)
@@ -93,8 +104,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun applySnapshot(s: Snapshot, schedule: Boolean = true) {
         snapshot = s
         doc = runCatching { Lenient.parseToJsonElement(s.docJson).jsonObject }.getOrDefault(EmptyObj)
-        issues = s.issues.groupBy { it.path }
+        refilterIssues()
         if (schedule) scheduleFlush()
+    }
+
+    private fun refilterIssues() {
+        val msgs = doc.arr("messages")
+        freshMessages.entries.removeAll { (k, data) -> msgs.firstOrNull { it.key == k }?.child("data")?.toString() != data }
+        val hidden = msgs.mapIndexedNotNull { i, m -> if (m.key in freshMessages) "/messages/$i" else null }
+        shownIssues = if (hidden.isEmpty()) snapshot.issues
+        else snapshot.issues.filter { iss -> hidden.none { iss.path == it || iss.path.startsWith("$it/") } }
+        issues = shownIssues.groupBy { it.path }
     }
 
     private fun scheduleFlush() {
@@ -138,7 +158,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun duplicate(itemPath: String) = edit { duplicate(itemPath) }
     fun relocate(from: String, toArray: String, index: Long = -1) = edit { relocate(from, toArray, index) }
     fun wrapInContainer(path: String) = edit { wrapInContainer(path) }
-    fun addMessage(v2: Boolean) = edit { addMessage(v2) }
+    fun addMessage(v2: Boolean) {
+        val before = messages.map { it.key }.toSet()
+        if (!edit { addMessage(v2) }) return
+        for (m in messages) if (m.key !in before) freshMessages[m.key] = (m.child("data") ?: EmptyObj).toString()
+        refilterIssues()
+    }
     fun convertToV2(i: Int) = edit { convertToComponents(i.toUInt()) }
     fun setFlag(i: Int, flag: Long, on: Boolean) = edit { setFlag(i.toUInt(), flag.toULong(), on) }
     fun undo() = edit { undo() }
@@ -154,7 +179,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun shareUrl(): String = engine.shareUrl()
 
     fun issuesUnder(prefix: String): List<Issue> =
-        snapshot.issues.filter { it.path == prefix || it.path.startsWith("$prefix/") }
+        shownIssues.filter { it.path == prefix || it.path.startsWith("$prefix/") }
+
+    /** JSON a bot sends to open the modal of a button. */
+    fun modalResponseJson(buttonPath: String): String = runCatching { engine.modalResponseJson(buttonPath) }.getOrDefault("{}")
+
+    /** Name and avatar Discord will show: the enabled webhook, else the bot. */
+    data class Profile(val name: String, val avatarUrl: String?)
+    val previewProfile: Profile
+        get() {
+            targets.firstOrNull { it.enabled }?.let { return Profile(it.name, it.avatarUrl) }
+            botUser?.takeIf { hasBot }?.let { return Profile(it.name, it.avatarUrl.replace("size=64", "size=128")) }
+            targets.firstOrNull()?.let { return Profile(it.name, it.avatarUrl) }
+            return Profile("DiscoAppHooks", null)
+        }
 
     // ── network helpers ─────────────────────────────────────────────────
 
