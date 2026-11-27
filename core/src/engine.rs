@@ -96,10 +96,6 @@ pub struct Engine {
     storage: Storage,
     bot_token: Mutex<Option<String>>,
     guilds: Mutex<std::collections::HashMap<String, crate::bot::GuildData>>,
-    /// Bot webhook per channel (channel id → (webhook id, token)), for "send with the bot"
-    bot_webhooks: Mutex<std::collections::HashMap<String, (String, String)>>,
-    /// The connected bot's profile (name, avatar), for bot sends
-    bot_profile: Mutex<Option<BotUser>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -342,8 +338,6 @@ impl Engine {
             targets: Mutex::new(targets),
             bot_token: Mutex::new(storage.load_bot_token()),
             guilds: Mutex::new(Default::default()),
-            bot_webhooks: Mutex::new(Default::default()),
-            bot_profile: Mutex::new(None),
             storage,
         }))
     }
@@ -525,8 +519,6 @@ impl Engine {
         self.storage.save_bot_token(Some(&token))?;
         *lock(&self.bot_token) = Some(token);
         lock(&self.guilds).clear();
-        lock(&self.bot_webhooks).clear();
-        *lock(&self.bot_profile) = None;
         Ok(user)
     }
 
@@ -534,11 +526,7 @@ impl Engine {
     pub fn bot_user(&self) -> Result<Option<BotUser>> {
         let token = lock(&self.bot_token).clone();
         match token {
-            Some(t) => {
-                let u = bot::fetch_bot_user(&t)?;
-                *lock(&self.bot_profile) = Some(u.clone());
-                Ok(Some(u))
-            }
+            Some(t) => bot::fetch_bot_user(&t).map(Some),
             None => Ok(None),
         }
     }
@@ -557,8 +545,6 @@ impl Engine {
         self.storage.save_bot_token(None)?;
         *lock(&self.bot_token) = None;
         lock(&self.guilds).clear();
-        lock(&self.bot_webhooks).clear();
-        *lock(&self.bot_profile) = None;
         Ok(())
     }
 
@@ -816,11 +802,10 @@ impl Engine {
         Ok(SendOutcome { link: format!("https://discord.com/channels/{guild}/{channel_id}/{message_id}"), message_id, channel_id, edited })
     }
 
-    /// Network. Sends message `message_index` to any channel of a server
-    /// the bot is in, through a webhook owned by the bot in that channel
-    /// (created on first use). Keeps every webhook feature: custom name and
-    /// avatar, files, forum posts, and interactive components (the webhook
-    /// belongs to the bot's application).
+    /// Network. The bot itself posts message `message_index` in a channel
+    /// of a server it is in: a real bot message (its account, its tag, its
+    /// interactions), created as a post in forum / media channels. A
+    /// message linked to one of the bot's messages edits it instead.
     pub fn send_message_via_bot(&self, message_index: u32, guild_id: String, channel_id: String) -> Result<SendOutcome> {
         let token = lock(&self.bot_token).clone().ok_or_else(|| CoreError::Invalid("Aucun bot connecté".into()))?;
         let msg = self.message(message_index)?;
@@ -831,64 +816,74 @@ impl Engine {
         if let Some(first) = errors.first() {
             return Err(CoreError::Invalid(format!("Message {} : {}", message_index + 1, first.message)));
         }
-        // Forum and media channels only accept new posts.
+        let p = build_payload(&msg, true, None);
+        let mut body = p.body.clone();
+        let mut thread_name = None;
+        if let Some(map) = body.as_object_mut() {
+            // A bot always posts under its own name and avatar.
+            map.shift_remove("username");
+            map.shift_remove("avatar_url");
+            thread_name = map.shift_remove("thread_name").and_then(|v| v.as_str().map(String::from));
+        }
         let kind = lock(&self.guilds)
             .get(&guild_id)
             .and_then(|g| g.channels.iter().find(|c| c.id == channel_id).map(|c| c.kind));
-        let mut p = build_payload(&msg, true, None);
-        // Without a custom name / avatar, the message shows the bot's own profile
-        // (not the generic "DiscoAppHooks" webhook) — like the preview.
-        let me = match lock(&self.bot_profile).clone() {
-            Some(u) => u,
-            None => {
-                let u = bot::fetch_bot_user(&token)?;
-                *lock(&self.bot_profile) = Some(u.clone());
-                u
-            }
+
+        let (res, edited, posted_in) = if let Some(mid) = &p.edit_message_id {
+            // Edit: the channel comes from the message link (or its thread).
+            let link_channel = get_str(&msg, "reference").and_then(crate::webhook::parse_message_ref).and_then(|(c, _)| c);
+            let channel = link_channel.or(p.thread_id.clone()).unwrap_or(channel_id.clone());
+            (bot::edit_message(&token, &channel, mid, &body, &p.files)?, true, channel)
+        } else if matches!(kind, Some(15 | 16)) {
+            let name = thread_name.ok_or_else(|| {
+                CoreError::Invalid("Salon forum ou média : donne un titre au post (Fil, post de forum & modification).".into())
+            })?;
+            let thread = bot::create_forum_post(&token, &channel_id, &name, &body, &p.files)?;
+            let id = get_str(&thread, "id").unwrap_or_default().to_string();
+            // The first message of a post has the post's id.
+            (json!({ "id": id, "channel_id": id }), false, id)
+        } else {
+            let target = p.thread_id.clone().unwrap_or(channel_id.clone());
+            (bot::create_message(&token, &target, &body, &p.files)?, false, target)
         };
-        if let Some(body) = p.body.as_object_mut() {
-            let lower = me.name.to_lowercase();
-            if !body.contains_key("username") && !lower.contains("discord") && !lower.contains("clyde") {
-                body.insert("username".into(), json!(me.name));
-            }
-            if !body.contains_key("avatar_url") {
-                body.insert("avatar_url".into(), json!(me.avatar_url.replace("size=64", "size=256")));
-            }
-        }
-        if p.edit_message_id.is_some() {
-            return Err(CoreError::Invalid(
-                "Ce message modifie un message existant : envoie-le avec le webhook qui en est l'auteur.".into(),
-            ));
-        }
-        if matches!(kind, Some(15 | 16)) && p.body.get("thread_name").is_none() && p.thread_id.is_none() {
-            return Err(CoreError::Invalid(
-                "Salon forum ou média : donne un titre au post (Fil, post de forum & modification).".into(),
-            ));
-        }
-        let cached = lock(&self.bot_webhooks).get(&channel_id).cloned();
-        let (wid, wtoken) = match cached {
-            Some(w) => w,
-            None => {
-                let w = bot::channel_webhook(&token, &channel_id, &me.id)?;
-                lock(&self.bot_webhooks).insert(channel_id.clone(), w.clone());
-                w
-            }
-        };
-        let opts = webhook::SendOptions { thread_id: p.thread_id.as_deref(), with_components: p.with_components };
-        let res = webhook::execute(&wid, &wtoken, &p.body, &p.files, opts).map_err(|e| {
-            // A deleted webhook: forget it so the next try recreates one.
-            if matches!(&e, CoreError::Discord(m) if m.contains("10015")) {
-                lock(&self.bot_webhooks).remove(&channel_id);
-            }
-            e
-        })?;
         let message_id = get_str(&res, "id").unwrap_or_default().to_string();
-        let posted_in = get_str(&res, "channel_id").unwrap_or(&channel_id).to_string();
+        let posted_in = get_str(&res, "channel_id").map(String::from).unwrap_or(posted_in);
         Ok(SendOutcome {
             link: format!("https://discord.com/channels/{guild_id}/{posted_in}/{message_id}"),
             message_id,
             channel_id: posted_in,
-            edited: false,
+            edited,
+        })
+    }
+
+    /// Network. Deletes a message of the bot (or any message, with "Manage Messages").
+    pub fn delete_remote_message_via_bot(&self, message_link: String) -> Result<()> {
+        let token = lock(&self.bot_token).clone().ok_or_else(|| CoreError::Invalid("Aucun bot connecté".into()))?;
+        let (channel, mid) = webhook::parse_message_ref(&message_link)
+            .ok_or_else(|| CoreError::Invalid("Lien de message invalide".into()))?;
+        let channel = channel.ok_or_else(|| CoreError::Invalid("Le lien doit contenir le salon".into()))?;
+        bot::delete_message(&token, &channel, &mid)
+    }
+
+    /// Network. Loads one of the bot's messages (from its link) into
+    /// message `message_index`; "send with the bot" then edits it.
+    pub fn restore_message_via_bot(&self, message_index: u32, message_link: String) -> Result<Snapshot> {
+        let token = lock(&self.bot_token).clone().ok_or_else(|| CoreError::Invalid("Aucun bot connecté".into()))?;
+        let (channel, mid) = webhook::parse_message_ref(&message_link)
+            .ok_or_else(|| CoreError::Invalid("Lien de message invalide".into()))?;
+        let channel = channel.ok_or_else(|| CoreError::Invalid("Le lien doit contenir le salon (Copier le lien du message)".into()))?;
+        let api = bot::get_message(&token, &channel, &mid)?;
+        let data = message_from_api(&api);
+        let link = message_link.trim().to_string();
+        self.edit(|i| {
+            i.editor.transform(|doc| {
+                let m = doc
+                    .pointer_mut(&format!("/messages/{message_index}"))
+                    .ok_or_else(|| CoreError::Invalid("Message introuvable".into()))?;
+                m["data"] = data;
+                m["reference"] = json!(link);
+                Ok(())
+            })
         })
     }
 

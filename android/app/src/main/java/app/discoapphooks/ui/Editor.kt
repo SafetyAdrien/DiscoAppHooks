@@ -435,7 +435,7 @@ private fun BotsBox(vm: AppViewModel) {
             val bg = vm.botGuild
             if (bg != null) {
                 ChannelPicker("Salon d'envoi", bg, vm.settings.botChannelId, { vm.selectBotChannel(it.id) }, placeholder = "Choisir le salon où le bot envoie")
-                Hint("« Envoyer » propose alors d'envoyer avec le bot dans ce salon, via son propre webhook (créé au premier envoi ; permission « Gérer les webhooks »).")
+                Hint("« Envoyer » propose alors d'envoyer avec le bot dans ce salon : c'est le bot lui-même qui publie (son compte, ses interactions), et il peut ensuite modifier ou supprimer ses messages. Permissions : Envoyer des messages, Intégrer des liens, Joindre des fichiers (Créer des posts pour un forum).")
             }
         } else {
             var token by remember { mutableStateOf("") }

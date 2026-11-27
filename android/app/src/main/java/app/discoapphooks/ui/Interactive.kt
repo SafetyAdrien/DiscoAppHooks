@@ -64,10 +64,10 @@ fun PollPreview(poll: JsonObject, scale: Float) {
     Column(
         Modifier.padding(top = 4.dp).widthIn(max = 440.dp).fillMaxWidth()
             .clip(ComponentShape).background(dc.bgSecondary).border(1.dp, dc.border, ComponentShape)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.padding(bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 poll.child("question")?.str("text").orEmpty(), color = dc.header,
                 fontSize = (17 * scale).sp, fontWeight = FontWeight.SemiBold, lineHeight = (22 * scale).sp,
@@ -83,14 +83,14 @@ fun PollPreview(poll: JsonObject, scale: Float) {
             // After voting: results, the bar filled by the share of votes
             val share = if (voted && sel) 1f else 0f
             Box(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(ComponentShape)
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(ComponentShape)
                     .background(if (sel && !voted) dc.brand.copy(alpha = 0.12f) else dc.bgPrimary)
                     .border(1.dp, if (sel) dc.brand else dc.border, ComponentShape)
                     .clickable(enabled = !voted) { picked = if (multi) (if (sel) picked - i else picked + i) else setOf(i) },
             ) {
                 if (voted) Box(Modifier.matchParentSize().fillMaxWidth(share).background(dc.brand.copy(alpha = 0.18f)))
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     media?.child("emoji")?.let { EmojiView(it, 22.dp); Spacer(Modifier.width(10.dp)) }
@@ -166,25 +166,28 @@ fun PollBox(vm: AppViewModel, key: String, d: String, data: JsonObject) {
         }
         PathField(vm, "$p/question/text", poll.child("question")?.str("text"), "Question", maxLength = 300, singleLine = false)
         val answers = poll.arr("answers")
-        FieldLabel("Réponses · ${answers.size}/10")
-        answers.forEachIndexed { i, a ->
-            key(a.key) {
-                val ap = "$p/answers/$i/poll_media"
-                Row(verticalAlignment = Alignment.Bottom) {
-                    EmojiInput(vm, "$ap/emoji", a.child("poll_media")?.child("emoji"), Modifier.width(76.dp))
-                    Spacer(Modifier.width(8.dp))
-                    PathField(vm, "$ap/text", a.child("poll_media")?.str("text"), null, Modifier.weight(1f), placeholder = "Réponse ${i + 1}", maxLength = 55)
-                    Box(Modifier.padding(bottom = 6.dp)) {
+        // Label right above its content, answers close together
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FieldLabel("Réponses · ${answers.size}/10")
+            answers.forEachIndexed { i, a ->
+                key(a.key) {
+                    val ap = "$p/answers/$i/poll_media"
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        EmojiInput(vm, "$ap/emoji", a.child("poll_media")?.child("emoji"), Modifier.width(64.dp))
+                        Spacer(Modifier.width(6.dp))
+                        PathField(vm, "$ap/text", a.child("poll_media")?.str("text"), null, Modifier.weight(1f), placeholder = "Réponse ${i + 1}", maxLength = 55)
                         IconAction(Icons.Rounded.Close, "Retirer la réponse", { vm.remove("$p/answers/$i") }, size = 36.dp, enabled = answers.size > 1)
                     }
                 }
             }
+            if (answers.size < 10) {
+                DButton("Ajouter une réponse", { vm.insertTemplate("$p/answers", "poll_answer") }, icon = Icons.Rounded.Add, kind = BtnKind.SECONDARY, small = true)
+            }
         }
-        if (answers.size < 10) {
-            DButton("Ajouter une réponse", { vm.insertTemplate("$p/answers", "poll_answer") }, icon = Icons.Rounded.Add, kind = BtnKind.SECONDARY, small = true)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FieldLabel("Durée")
+            Segmented(pollDurations, poll.long("duration") ?: 24L, { vm.setNumber("$p/duration", it) })
         }
-        FieldLabel("Durée")
-        Segmented(pollDurations, poll.long("duration") ?: 24L, { vm.setNumber("$p/duration", it) })
         DSwitch("Plusieurs réponses", poll.bool("allow_multiselect") == true, { vm.setBool("$p/allow_multiselect", it) }, subtitle = "Chacun peut choisir plusieurs réponses")
         DButton("Retirer le sondage", { vm.remove(p) }, icon = Icons.Rounded.Delete, kind = BtnKind.GHOST, small = true)
     }
@@ -297,13 +300,11 @@ private fun ModalItemEditor(vm: AppViewModel, ip: String, i: Int, item: JsonObje
             FieldLabel("Options · ${options.size}/25")
             options.forEachIndexed { oi, o ->
                 key(o.key) {
-                    Row(verticalAlignment = Alignment.Bottom) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         PathField(vm, "$cp/options/$oi/label", o.str("label"), null, Modifier.weight(1f), placeholder = "Libellé", maxLength = 100)
                         Spacer(Modifier.width(6.dp))
                         PathField(vm, "$cp/options/$oi/value", o.str("value"), null, Modifier.weight(1f), placeholder = "Valeur", maxLength = 100)
-                        Box(Modifier.padding(bottom = 6.dp)) {
-                            IconAction(Icons.Rounded.Close, "Retirer l'option", { vm.remove("$cp/options/$oi") }, size = 36.dp, enabled = options.size > 1)
-                        }
+                        IconAction(Icons.Rounded.Close, "Retirer l'option", { vm.remove("$cp/options/$oi") }, size = 36.dp, enabled = options.size > 1)
                     }
                 }
             }

@@ -654,8 +654,10 @@ fun DField(
     val count = remember(tfv.text) { tfv.text.discordLength() }
     val over = maxLength != null && count > maxLength
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (label != null || maxLength != null) {
-            FieldLabel(label ?: "") {
+        // Without a label, the counter goes inside the field (no empty line above it).
+        val showCounter = maxLength != null && (count > maxLength * 0.7 || over)
+        if (label != null) {
+            FieldLabel(label) {
                 if (maxLength != null && (count > maxLength * 0.7 || over)) {
                     Text(
                         "$count/$maxLength", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
@@ -724,6 +726,10 @@ fun DField(
                                 Text(placeholder, color = dc.muted, fontSize = 16.sp, maxLines = if (singleLine) 1 else 3)
                             }
                             inner()
+                        }
+                        if (label == null && showCounter) {
+                            Spacer(Modifier.width(6.dp))
+                            Text("$count/$maxLength", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (over) dc.danger else dc.muted)
                         }
                         if (trailing != null) {
                             Spacer(Modifier.width(4.dp)); trailing()

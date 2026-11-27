@@ -268,6 +268,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             engine.restoreMessage(i.toUInt(), targetKey, link.trim())
         }
 
+    /** Key standing for "the bot" in the restore dialog. */
+    val BOT_KEY = "bot"
+
+    fun restoreMessageViaBot(i: Int, link: String, onError: (String) -> Unit, onDone: () -> Unit) =
+        io({ s: Snapshot -> applySnapshot(s); toast("Message du bot chargé : « Envoyer avec le bot » le modifiera"); onDone() }, onError) {
+            engine.restoreMessageViaBot(i.toUInt(), link.trim())
+        }
+
+    fun deleteRemoteViaBot(link: String, onError: (String) -> Unit, onDone: () -> Unit) =
+        io({ _: Unit -> toast("Message supprimé sur Discord"); onDone() }, onError) { engine.deleteRemoteMessageViaBot(link.trim()) }
+
     fun deleteRemote(targetKey: String, link: String, threadId: String?, onError: (String) -> Unit, onDone: () -> Unit) =
         io({ _: Unit -> toast("Message supprimé sur Discord"); onDone() }, onError) {
             engine.deleteRemoteMessage(targetKey, link.trim(), threadId)

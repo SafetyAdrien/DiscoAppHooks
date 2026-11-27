@@ -193,26 +193,36 @@ private fun JsonEditor(
 @Composable
 fun RestoreDialog(vm: AppViewModel, index: Int, onDismiss: () -> Unit) {
     val targets = vm.targets
-    var target by remember { mutableStateOf(targets.firstOrNull { it.enabled }?.key ?: targets.firstOrNull()?.key) }
+    // Authors: saved webhooks, and the bot when connected
+    val authors = targets.map { it.key to it.name } + (if (vm.hasBot) listOf(vm.BOT_KEY to "Bot · ${vm.botUser?.name ?: "connecté"}") else emptyList())
+    var target by remember { mutableStateOf(targets.firstOrNull { it.enabled }?.key ?: authors.firstOrNull()?.first) }
+    val isBot = target == vm.BOT_KEY
     var link by remember { mutableStateOf(vm.messages.getOrNull(index)?.str("reference") ?: "") }
     var confirmDelete by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     DDialog(
         "Charger un message envoyé", onDismiss, confirmText = "Charger", loading = vm.busy,
         confirmEnabled = target != null && link.isNotBlank(),
-        onConfirm = { error = null; target?.let { vm.restoreMessage(index, it, link, { e -> error = e }) { onDismiss() } } },
+        onConfirm = {
+            error = null
+            if (isBot) vm.restoreMessageViaBot(index, link, { e -> error = e }) { onDismiss() }
+            else target?.let { vm.restoreMessage(index, it, link, { e -> error = e }) { onDismiss() } }
+        },
     ) {
         ErrorBox(error)
-        if (targets.isEmpty()) {
-            Hint("Ajoute d'abord le webhook qui a envoyé le message.", color = Dc.c.warning)
+        if (authors.isEmpty()) {
+            Hint("Ajoute d'abord le webhook qui a envoyé le message, ou connecte le bot qui l'a envoyé.", color = Dc.c.warning)
         } else {
-            DSelect("Webhook auteur du message", targets.map { it.key to it.name }, target, { target = it })
+            DSelect("Auteur du message", authors, target, { target = it })
         }
         DField(
             link, { link = it }, "Lien du message", placeholder = "Clic droit / appui long → Copier le lien",
             keyboardType = KeyboardType.Uri, trailing = { PasteButton { link = it.trim() } },
         )
-        Hint("Le message remplace le message ${index + 1} de l'éditeur ; « Envoyer » le modifiera sur Discord.")
+        Hint(
+            if (isBot) "Le message remplace le message ${index + 1} de l'éditeur ; « Envoyer avec le bot » le modifiera sur Discord."
+            else "Le message remplace le message ${index + 1} de l'éditeur ; « Envoyer » le modifiera sur Discord.",
+        )
         DButton(
             "Supprimer ce message sur Discord", { confirmDelete = true }, kind = BtnKind.DANGER, small = true,
             icon = Icons.Rounded.DeleteForever, enabled = target != null && link.isNotBlank() && !vm.busy,
@@ -222,7 +232,10 @@ fun RestoreDialog(vm: AppViewModel, index: Int, onDismiss: () -> Unit) {
         ConfirmDialog(
             "Supprimer sur Discord ?", "Le message sera définitivement supprimé du salon. Cette action est irréversible.",
             confirm = "Supprimer",
-            onConfirm = { target?.let { vm.deleteRemote(it, link, vm.messages.getOrNull(index)?.str("thread_id"), { e -> error = e }) { onDismiss() } } },
+            onConfirm = {
+                if (isBot) vm.deleteRemoteViaBot(link, { e -> error = e }) { onDismiss() }
+                else target?.let { vm.deleteRemote(it, link, vm.messages.getOrNull(index)?.str("thread_id"), { e -> error = e }) { onDismiss() } }
+            },
             onDismiss = { confirmDelete = false },
         )
     }
@@ -310,6 +323,7 @@ fun SendSheet(vm: AppViewModel, onDismiss: () -> Unit, onAddTarget: () -> Unit) 
                     Avatar(vm.botUser?.avatarUrl, 28.dp); Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Envoyer avec ${vm.botUser?.name ?: "le bot"}", color = dc.text, fontWeight = FontWeight.Medium)
+                        Text("Publié par le compte du bot (BOT), ses boutons et menus lui répondent", color = dc.muted, fontSize = 12.sp)
                         Text(
                             botDest?.let { d -> "${d.label.removeSuffix(" (bot)")} · ${vm.botGuild?.name.orEmpty()}" }
                                 ?: "Choisis le salon d'envoi dans Intégrations › Bot Discord",

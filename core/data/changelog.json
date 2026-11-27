@@ -1,6 +1,18 @@
 {
   "versions": [
     {
+      "version": "beta-0.5",
+      "date": "2026-11-27",
+      "title": "Ton bot publie pour de vrai",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Envoi avec le bot : c'est désormais le compte du bot lui-même qui publie (tag BOT, ses boutons et menus lui envoient les interactions), et plus un webhook à son nom. Les salons forum et média reçoivent un nouveau post." },
+        { "kind": "feature", "text": "Le bot peut modifier et supprimer ses messages : « Charger un message envoyé » propose le bot comme auteur, puis « Envoyer avec le bot » modifie le message." },
+        { "kind": "visual", "text": "Sondages plus compacts : réponses rapprochées, chaque libellé collé à son champ, et rendu de l'aperçu resserré comme sur Discord." },
+        { "kind": "fix", "text": "Les champs sans libellé ne réservent plus une ligne vide au-dessus d'eux : le compteur de caractères s'affiche dans le champ." }
+      ]
+    },
+    {
       "version": "beta-0.4",
       "date": "2026-11-27",
       "title": "Sondages, modaux et aperçu flottant",

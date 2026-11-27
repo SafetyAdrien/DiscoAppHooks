@@ -286,38 +286,55 @@ pub fn fetch_guilds(token: &str) -> Result<Vec<BotGuild>> {
         .collect())
 }
 
-/// A webhook of the bot in `channel_id`, reused when it exists, created
-/// otherwise (needs "Manage Webhooks"). Returns (id, token).
-pub fn channel_webhook(token: &str, channel_id: &str, bot_id: &str) -> Result<(String, String)> {
-    let hint = |e: CoreError| match e {
-        CoreError::Discord(m) if m.contains("50013") || m.contains("50001") => CoreError::Discord(
-            "Le bot n'a pas la permission « Gérer les webhooks » dans ce salon (ou n'y a pas accès).".into(),
+/// Request with the bot token; permission errors explained in French.
+fn bot_request(token: &str, method: &str, path: &str, body: Body) -> Result<Value> {
+    request_auth(method, &format!("{API}{path}"), body, Some(&auth(token))).map_err(|e| match e {
+        CoreError::Discord(m) if m.contains("50013") => CoreError::Discord(
+            "Permissions manquantes pour le bot dans ce salon : « Voir le salon », « Envoyer des messages », « Intégrer des liens », « Joindre des fichiers » (et « Créer des posts » pour un forum).".into(),
         ),
+        CoreError::Discord(m) if m.contains("50001") => {
+            CoreError::Discord("Le bot n'a pas accès à ce salon (Missing Access).".into())
+        }
+        CoreError::Discord(m) if m.contains("50005") => {
+            CoreError::Discord("Ce message n'a pas été envoyé par le bot : il ne peut pas le modifier.".into())
+        }
         other => other,
-    };
-    let list = get(token, &format!("/channels/{channel_id}/webhooks")).map_err(hint)?;
-    let mine = list.as_array().and_then(|a| {
-        a.iter().find(|w| {
-            get_u64(w, "type") == Some(1)
-                && get_str(w, "token").is_some()
-                && (get_str(w, "application_id") == Some(bot_id)
-                    || w.get("user").and_then(|u| get_str(u, "id")) == Some(bot_id))
-        })
-    });
-    let w = match mine {
-        Some(w) => w.clone(),
-        None => request_auth(
-            "POST",
-            &format!("{API}/channels/{channel_id}/webhooks"),
-            Body::Json(&json!({ "name": "DiscoAppHooks" })),
-            Some(&auth(token)),
-        )
-        .map_err(hint)?,
-    };
-    match (get_str(&w, "id"), get_str(&w, "token")) {
-        (Some(id), Some(t)) => Ok((id.into(), t.into())),
-        _ => Err(CoreError::Discord("Discord n'a pas renvoyé de webhook utilisable".into())),
-    }
+    })
+}
+
+fn json_or_files<'a>(payload: &'a Value, files: &'a [crate::webhook::UploadFile]) -> Body<'a> {
+    if files.is_empty() { Body::Json(payload) } else { Body::Multipart(payload, files) }
+}
+
+/// Posts a message as the bot itself (a real bot message, not a webhook).
+pub fn create_message(token: &str, channel_id: &str, payload: &Value, files: &[crate::webhook::UploadFile]) -> Result<Value> {
+    bot_request(token, "POST", &format!("/channels/{channel_id}/messages"), json_or_files(payload, files))
+}
+
+/// Edits one of the bot's own messages.
+pub fn edit_message(token: &str, channel_id: &str, message_id: &str, payload: &Value, files: &[crate::webhook::UploadFile]) -> Result<Value> {
+    bot_request(token, "PATCH", &format!("/channels/{channel_id}/messages/{message_id}"), json_or_files(payload, files))
+}
+
+/// Creates a post in a forum / media channel, the message as its first post.
+/// Returns the new thread (its id is also the first message's id).
+pub fn create_forum_post(
+    token: &str,
+    channel_id: &str,
+    name: &str,
+    message: &Value,
+    files: &[crate::webhook::UploadFile],
+) -> Result<Value> {
+    let body = json!({ "name": name, "message": message });
+    bot_request(token, "POST", &format!("/channels/{channel_id}/threads"), json_or_files(&body, files))
+}
+
+pub fn delete_message(token: &str, channel_id: &str, message_id: &str) -> Result<()> {
+    bot_request(token, "DELETE", &format!("/channels/{channel_id}/messages/{message_id}"), Body::None).map(|_| ())
+}
+
+pub fn get_message(token: &str, channel_id: &str, message_id: &str) -> Result<Value> {
+    bot_request(token, "GET", &format!("/channels/{channel_id}/messages/{message_id}"), Body::None)
 }
 
 /// Moves a webhook to another channel of the same server.
