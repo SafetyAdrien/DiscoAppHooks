@@ -1,6 +1,25 @@
 {
   "versions": [
     {
+      "version": "beta-0.3",
+      "date": "2026-11-27",
+      "title": "Envoi avec le bot et éditeur plus compact",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Mises à jour en direct : l'app vérifie les nouvelles versions pendant que tu l'utilises (au retour dans l'app, puis toutes les 10 minutes) ; plus besoin de la redémarrer pour voir la popup." },
+        { "kind": "feature", "text": "Envoi avec le bot : choisis son serveur et son salon d'envoi dans Intégrations › Bot Discord, puis coche « Envoyer avec le bot » au moment d'envoyer ; il publie via son propre webhook (nom, avatar, fichiers et posts de forum conservés)." },
+        { "kind": "feature", "text": "Renommer un message avec l'icône crayon, pour t'y retrouver parmi de nombreux messages (le nom reste dans l'éditeur, il n'est pas envoyé)." },
+        { "kind": "feature", "text": "Vraies icônes de salons Discord (textuel, vocal, annonces, forum, média, conférence, avec leurs variantes privées et NSFW) dans les menus de salons et de mentions." },
+        { "kind": "feature", "text": "Icônes dupliquer et supprimer directement sur la ligne de chaque message, embed et composant ; le crayon des embeds et composants ouvre leur JSON." },
+        { "kind": "feature", "text": "Bot connecté : icône pour l'actualiser (profil, serveurs, salons, rôles) et icône rouge pour le déconnecter." },
+        { "kind": "visual", "text": "En-têtes des messages et composants affinés à l'épaisseur de Discohook, sur une seule ligne, avec la flèche d'ouverture à gauche." },
+        { "kind": "change", "text": "Glisser-déposer par appui long sur l'en-tête : l'icône de poignée disparaît, la fonction reste." },
+        { "kind": "change", "text": "La section « Webhooks & Bots » s'appelle désormais « Intégrations » ; le compteur de messages sous « Éditeur » est retiré." },
+        { "kind": "visual", "text": "Marges légèrement plus grandes autour des icônes et des textes, pour qu'ils ne collent plus aux bords." },
+        { "kind": "visual", "text": "Popup et carte de mise à jour plus contrastées : fond sombre et texte blanc dans tous les thèmes, y compris les thèmes clairs." }
+      ]
+    },
+    {
       "version": "beta-0.2",
       "date": "2026-11-26",
       "title": "Webhooks & Bots réunis, éditeur allégé",

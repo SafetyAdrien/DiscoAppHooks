@@ -31,8 +31,14 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        vm.onForeground() // live update checks while the app is visible
+    }
+
     override fun onStop() {
         vm.flushNow()
+        vm.onBackground()
         super.onStop()
     }
 

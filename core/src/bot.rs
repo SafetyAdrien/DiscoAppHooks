@@ -28,6 +28,18 @@ pub struct GuildChannel {
     pub position: i64,
     /// Whether a webhook can live in this channel
     pub webhook_capable: bool,
+    /// Age-restricted channel
+    pub nsfw: bool,
+    /// Hidden from @everyone (private channel)
+    pub private: bool,
+}
+
+/// A server the bot is a member of.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BotGuild {
+    pub id: String,
+    pub name: String,
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -131,6 +143,12 @@ pub fn parse_channels(v: &Value) -> Vec<GuildChannel> {
         .iter()
         .filter_map(|c| {
             let kind = get_u64(c, "type")? as u32;
+            // Private = @everyone (id = server id) is denied VIEW_CHANNEL.
+            let guild = get_str(c, "guild_id").unwrap_or("");
+            let private = get_arr(c, "permission_overwrites").iter().any(|o| {
+                get_str(o, "id") == Some(guild)
+                    && o.get("deny").and_then(|d| d.as_str().and_then(|x| x.parse::<u64>().ok()).or(d.as_u64())).unwrap_or(0) & (1 << 10) != 0
+            });
             Some(GuildChannel {
                 id: get_str(c, "id")?.into(),
                 name: get_str(c, "name").unwrap_or("").into(),
@@ -138,6 +156,8 @@ pub fn parse_channels(v: &Value) -> Vec<GuildChannel> {
                 parent_id: get_str(c, "parent_id").map(Into::into),
                 position: c.get("position").and_then(Value::as_i64).unwrap_or(0),
                 webhook_capable: matches!(kind, 0 | 2 | 5 | 13 | 15 | 16),
+                nsfw: c.get("nsfw").and_then(Value::as_bool).unwrap_or(false),
+                private,
             })
         })
         .collect();
@@ -248,6 +268,58 @@ pub fn fetch_guild(token: &str, guild_id: &str) -> Result<GuildData> {
     })
 }
 
+/// Servers the bot is a member of.
+pub fn fetch_guilds(token: &str) -> Result<Vec<BotGuild>> {
+    let v = get(token, "/users/@me/guilds?limit=200")?;
+    Ok(v.as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|g| {
+            let id = get_str(g, "id")?;
+            Some(BotGuild {
+                id: id.into(),
+                name: get_str(g, "name").unwrap_or("Serveur").into(),
+                icon_url: get_str(g, "icon").map(|h| format!("https://cdn.discordapp.com/icons/{id}/{h}.png?size=64")),
+            })
+        })
+        .collect())
+}
+
+/// A webhook of the bot in `channel_id`, reused when it exists, created
+/// otherwise (needs "Manage Webhooks"). Returns (id, token).
+pub fn channel_webhook(token: &str, channel_id: &str, bot_id: &str) -> Result<(String, String)> {
+    let hint = |e: CoreError| match e {
+        CoreError::Discord(m) if m.contains("50013") || m.contains("50001") => CoreError::Discord(
+            "Le bot n'a pas la permission « Gérer les webhooks » dans ce salon (ou n'y a pas accès).".into(),
+        ),
+        other => other,
+    };
+    let list = get(token, &format!("/channels/{channel_id}/webhooks")).map_err(hint)?;
+    let mine = list.as_array().and_then(|a| {
+        a.iter().find(|w| {
+            get_u64(w, "type") == Some(1)
+                && get_str(w, "token").is_some()
+                && (get_str(w, "application_id") == Some(bot_id)
+                    || w.get("user").and_then(|u| get_str(u, "id")) == Some(bot_id))
+        })
+    });
+    let w = match mine {
+        Some(w) => w.clone(),
+        None => request_auth(
+            "POST",
+            &format!("{API}/channels/{channel_id}/webhooks"),
+            Body::Json(&json!({ "name": "DiscoAppHooks" })),
+            Some(&auth(token)),
+        )
+        .map_err(hint)?,
+    };
+    match (get_str(&w, "id"), get_str(&w, "token")) {
+        (Some(id), Some(t)) => Ok((id.into(), t.into())),
+        _ => Err(CoreError::Discord("Discord n'a pas renvoyé de webhook utilisable".into())),
+    }
+}
+
 /// Moves a webhook to another channel of the same server.
 pub fn move_webhook(token: &str, webhook_id: &str, channel_id: &str) -> Result<Value> {
     request_auth(
@@ -261,6 +333,21 @@ pub fn move_webhook(token: &str, webhook_id: &str, channel_id: &str) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_private_and_nsfw_channels() {
+        let ch = parse_channels(&json!([
+            {"id":"1","guild_id":"9","name":"public","type":0},
+            {"id":"2","guild_id":"9","name":"staff","type":0,"permission_overwrites":[{"id":"9","type":0,"allow":"0","deny":"1024"}]},
+            {"id":"3","guild_id":"9","name":"adult","type":15,"nsfw":true},
+            {"id":"4","guild_id":"9","name":"role-only","type":2,"permission_overwrites":[{"id":"5","type":0,"allow":"0","deny":"1024"}]}
+        ]));
+        let get = |id: &str| ch.iter().find(|c| c.id == id).unwrap().clone();
+        assert!(!get("1").private && !get("1").nsfw);
+        assert!(get("2").private);
+        assert!(get("3").nsfw && !get("3").private);
+        assert!(!get("4").private, "a deny on another role does not hide the channel from @everyone");
+    }
 
     #[test]
     fn parses_guild_lists() {

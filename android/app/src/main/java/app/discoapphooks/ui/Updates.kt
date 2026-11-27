@@ -34,12 +34,20 @@ import kotlinx.coroutines.delay
 import uniffi.discohook_core.ChangeKind
 import uniffi.discohook_core.ChangelogEntry
 
-/** A darker shade of the theme, for floating notices. */
+/**
+ * Floating notices (update popup and card) use a dark surface in every
+ * theme, lightly tinted with the brand colour, so white text always has a
+ * strong contrast — a light grey card in the light themes looked washed out.
+ */
 @Composable
 fun noticeColor(): Color {
     val dc = Dc.c
-    return if (dc.dark) lerp(dc.bgSecondaryAlt, Color.Black, 0.35f) else lerp(dc.bgTertiary, Color.Black, 0.10f)
+    val base = if (dc.dark) lerp(dc.bgSecondaryAlt, Color.Black, 0.45f) else Color(0xFF1E1F22)
+    return lerp(base, dc.brand, 0.10f)
 }
+
+/** Text on [noticeColor]. */
+val NoticeText = Color.White
 
 /**
  * Small rounded popup sliding from the top when an update is available
@@ -88,7 +96,7 @@ fun UpdateBanner(vm: AppViewModel, onOpen: () -> Unit, modifier: Modifier = Modi
                 .shadow(16.dp, Shapes.lg)
                 .clip(Shapes.lg)
                 .background(noticeColor())
-                .border(1.dp, Color.White.copy(alpha = if (dc.dark) 0.06f else 0.4f), Shapes.lg)
+                .border(1.dp, Color.White.copy(alpha = 0.10f), Shapes.lg)
                 .clickable { vm.banner = null; onOpen() }
                 .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -99,10 +107,10 @@ fun UpdateBanner(vm: AppViewModel, onOpen: () -> Unit, modifier: Modifier = Modi
             ) { Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp)) }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, color = if (dc.dark) Color.White else dc.header, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(sub, color = (if (dc.dark) Color.White else dc.header).copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, color = NoticeText, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sub, color = NoticeText.copy(alpha = 0.78f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            IconAction(Icons.Rounded.Close, "Fermer", { vm.dismissBanner() }, tint = if (dc.dark) Color.White.copy(alpha = 0.8f) else dc.interactive, size = 36.dp)
+            IconAction(Icons.Rounded.Close, "Fermer", { vm.dismissBanner() }, tint = NoticeText.copy(alpha = 0.85f), size = 36.dp)
         }
     }
 }
@@ -162,7 +170,7 @@ private fun UpdateCard(vm: AppViewModel) {
                     Modifier.fillMaxWidth().clip(Shapes.lg).background(noticeColor()).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val fg = if (dc.dark) Color.White else dc.header
+                    val fg = NoticeText
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.SystemUpdate, null, tint = dc.brand)
                         Spacer(Modifier.width(8.dp))
@@ -177,10 +185,10 @@ private fun UpdateCard(vm: AppViewModel) {
                     val progress = vm.downloadProgress
                     when {
                         progress != null -> {
-                            if (progress < 0f) LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape), color = dc.brand, trackColor = dc.btnSecondary)
+                            if (progress < 0f) LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape), color = dc.brand, trackColor = NoticeText.copy(alpha = 0.15f))
                             else {
                                 val animated by animateFloatAsState(progress, label = "dl")
-                                LinearProgressIndicator({ animated }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape), color = dc.brand, trackColor = dc.btnSecondary)
+                                LinearProgressIndicator({ animated }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape), color = dc.brand, trackColor = NoticeText.copy(alpha = 0.15f))
                                 Text("Téléchargement… ${(progress * 100).toInt()} %", color = fg.copy(alpha = 0.7f), fontSize = 13.sp)
                             }
                         }

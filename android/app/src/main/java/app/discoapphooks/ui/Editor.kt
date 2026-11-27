@@ -44,6 +44,9 @@ sealed class EditorDialog {
     data object AddTarget : EditorDialog()
     data class EditTarget(val target: WebhookTarget) : EditorDialog()
     data class Json(val messageIndex: Int) : EditorDialog()
+    data class RenameMessage(val messageIndex: Int) : EditorDialog()
+    /** JSON of any element (embed, field, component…). */
+    data class ElementJson(val path: String, val title: String) : EditorDialog()
     data class Restore(val messageIndex: Int) : EditorDialog()
     data object AddMessage : EditorDialog()
     data class Confirm(val title: String, val text: String, val action: () -> Unit) : EditorDialog()
@@ -86,7 +89,7 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier, revealConnection
         items(shown, key = { it.key }) { m ->
             ReorderableItem(reorderState, key = m.key) { isDragging ->
                 val realIndex = messages.indexOfFirst { it.key == m.key }
-                val handle = Modifier.draggableHandle(
+                val handle = Modifier.longPressDraggableHandle(
                     onDragStarted = { dragging = true; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
                     onDragStopped = { dragging = false; vm.reorder("/messages", order) },
                 )
@@ -187,7 +190,7 @@ private fun ConnectionsCard(vm: AppViewModel) {
             bot?.let { "Bot $it" },
         ).joinToString(" · ")
     }
-    DBox("connections", "Webhooks & Bots", subtitle = summary, issuePath = null) {
+    DBox("connections", "Intégrations", subtitle = summary, issuePath = null) {
         TargetsBox(vm)
         BotsBox(vm)
     }
@@ -216,7 +219,7 @@ private fun TargetsBox(vm: AppViewModel) {
                     .clip(Shapes.md)
                     .background(glow)
                     .border(1.dp, if (t.key == fresh) dc.positive else Color.Transparent, Shapes.md)
-                    .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(
@@ -381,39 +384,59 @@ private val botTokenRegex = Regex("^[A-Za-z0-9_-]{17,}\\.[A-Za-z0-9_-]{4,}\\.[A-
 private fun BotsBox(vm: AppViewModel) {
     val dc = Dc.c
     val user = vm.botUser
-    val g = vm.guild
     DBox(
         "bots", "Bot Discord",
         subtitle = when {
             !vm.hasBot -> "Optionnel · salons, rôles et membres du serveur"
-            user != null -> user.name + (g?.let { " · ${it.name}" } ?: "")
+            user != null -> user.name + (vm.botDestination?.let { " · ${it.label.removeSuffix(" (bot)")}" } ?: "")
             else -> "Connecté"
         },
         badge = if (vm.hasBot) "BOT" else null,
     ) {
         if (vm.hasBot) {
+            val dialogs = LocalDialogs.current
             Row(
-                Modifier.fillMaxWidth().clip(Shapes.md).background(dc.bgTertiary.copy(alpha = 0.5f)).padding(10.dp),
+                Modifier.fillMaxWidth().clip(Shapes.md).background(dc.bgTertiary.copy(alpha = 0.5f))
+                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Avatar(user?.avatarUrl, 40.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(user?.name ?: "Bot connecté", color = dc.header, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val bg = vm.botGuild
                     Text(
                         when {
-                            vm.guildLoading -> "Chargement du serveur…"
-                            g != null -> "${g.name} · ${g.channels.size} salons · ${g.roles.size} rôles · ${g.members.size} membres"
-                            vm.guildError != null -> vm.guildError!!
-                            else -> "Ajoute un webhook pour charger son serveur"
+                            vm.botGuildLoading -> "Chargement du serveur…"
+                            bg != null -> "${bg.name} · ${bg.channels.count { it.webhookCapable }} salons · ${bg.roles.size} rôles"
+                            vm.botGuildError != null -> vm.botGuildError!!
+                            vm.botGuilds?.isEmpty() == true -> "Membre d'aucun serveur : invite-le d'abord"
+                            else -> "Connecté"
                         },
-                        color = if (vm.guildError != null && g == null) dc.warning else dc.muted, fontSize = 12.sp,
+                        color = if (vm.botGuildError != null && bg == null) dc.warning else dc.muted, fontSize = 12.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (vm.guildLoading) CircularProgressIndicator(Modifier.padding(horizontal = 8.dp).size(20.dp), color = dc.brand, strokeWidth = 2.dp)
-                else IconAction(Icons.Rounded.Refresh, "Actualiser le serveur", { vm.loadGuild(refresh = true) })
+                // Refresh: bot renamed / new avatar, new channels or roles on the server…
+                if (vm.botGuildLoading) CircularProgressIndicator(Modifier.padding(horizontal = 10.dp).size(20.dp), color = dc.brand, strokeWidth = 2.dp)
+                else IconAction(Icons.Rounded.Refresh, "Actualiser le bot et le serveur", { vm.refreshBot() }, size = 36.dp)
+                IconAction(
+                    Icons.Rounded.LinkOff, "Déconnecter le bot", {
+                        dialogs(EditorDialog.Confirm("Déconnecter le bot ?", "Le token sera effacé de ce téléphone. Tu pourras le recoller plus tard.") { vm.disconnectBot() })
+                    },
+                    tint = dc.danger, size = 36.dp,
+                )
             }
-            DButton("Déconnecter le bot", { vm.disconnectBot() }, kind = BtnKind.SECONDARY, small = true, icon = Icons.Rounded.LinkOff, modifier = Modifier.fillMaxWidth())
+            // Where "Envoyer › Bot" posts: chosen once, right here.
+            val guilds = vm.botGuilds.orEmpty()
+            if (guilds.size > 1) {
+                DSelect("Serveur", guilds.map { it.id to it.name }, vm.settings.botGuildId, { vm.selectBotGuild(it) })
+            }
+            val bg = vm.botGuild
+            if (bg != null) {
+                ChannelPicker("Salon d'envoi", bg, vm.settings.botChannelId, { vm.selectBotChannel(it.id) }, placeholder = "Choisir le salon où le bot envoie")
+                Hint("« Envoyer » propose alors d'envoyer avec le bot dans ce salon, via son propre webhook (créé au premier envoi ; permission « Gérer les webhooks »).")
+            }
         } else {
             var token by remember { mutableStateOf("") }
             AutoCheckField(
@@ -451,7 +474,7 @@ fun MessageEditor(vm: AppViewModel, index: Int, m: JsonObject, count: Int, handl
         else -> null
     }
     DBox(
-        m.key, "Message ${index + 1}", subtitle = subtitle,
+        m.key, vm.messageLabel(index), subtitle = subtitle,
         issuePath = base, badge = badge, dragHandle = handle, dragging = dragging,
         actions = {
             ItemActions(
@@ -463,6 +486,9 @@ fun MessageEditor(vm: AppViewModel, index: Int, m: JsonObject, count: Int, handl
                 },
                 onDuplicate = { vm.duplicate(base) },
                 canDuplicate = count < vm.limits.messages.toInt(),
+                // Pencil: names the message, to find it among many
+                onEdit = { dialogs(EditorDialog.RenameMessage(index)) },
+                editLabel = "Renommer le message",
             ) { dismiss ->
                 DMenuItem("Éditer le JSON", Icons.Rounded.DataObject, { dismiss(); dialogs(EditorDialog.Json(index)) })
                 DMenuItem("Charger un message envoyé", Icons.Rounded.CloudDownload, { dismiss(); dialogs(EditorDialog.Restore(index)) })
@@ -569,7 +595,7 @@ private fun FilesBox(vm: AppViewModel, index: Int, key: String, d: String, data:
             .clickable {
                 actions?.openImport(ActiveField(-1, null, RichTarget(index, d), { "" }, {}, {}))
             }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -639,7 +665,7 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
         accent = color?.let { Color(0xFF000000 or it) } ?: dc.embedBorder,
         issuePath = p, dragHandle = handle, dragging = dragging,
         actions = {
-            ItemActions(i, count, { a, b -> vm.move("$d/embeds", a, b) }, { vm.remove(p) }, { vm.duplicate(p) }, count < vm.limits.embeds.toInt())
+            ItemActions(i, count, { a, b -> vm.move("$d/embeds", a, b) }, { vm.remove(p) }, { vm.duplicate(p) }, count < vm.limits.embeds.toInt(), jsonPath = p, jsonTitle = "JSON de l'embed ${i + 1}")
         },
     ) {
         DBox("${e.key}-author", "Auteur", issuePath = "$p/author") {
@@ -669,7 +695,7 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
                         f.key, f.str("name")?.takeIf { it.isNotBlank() } ?: "Champ ${fi + 1}", issuePath = fp,
                         subtitle = if (f.bool("inline") == true) "En ligne" else null,
                         actions = {
-                            ItemActions(fi, fields.size, { a, b -> vm.move("$p/fields", a, b) }, { vm.remove(fp) }, { vm.duplicate(fp) }, fields.size < vm.limits.fields.toInt())
+                            ItemActions(fi, fields.size, { a, b -> vm.move("$p/fields", a, b) }, { vm.remove(fp) }, { vm.duplicate(fp) }, fields.size < vm.limits.fields.toInt(), jsonPath = fp, jsonTitle = "JSON du champ ${fi + 1}")
                         },
                     ) {
                         PathField(vm, "$fp/name", f.str("name"), "Nom", maxLength = vm.limits.fieldName.toInt())
@@ -724,7 +750,7 @@ fun ColorField(label: String, color: Long?, onChange: (Long?) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FieldLabel(label)
         Row(
-            Modifier.fillMaxWidth().clip(Shapes.md).background(dc.input).padding(6.dp),
+            Modifier.fillMaxWidth().clip(Shapes.md).background(dc.input).padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Tapping the colour opens the colour picker.
@@ -753,7 +779,7 @@ private fun TimestampField(iso: String?, onChange: (String?) -> Unit, error: Str
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FieldLabel("Horodatage")
         Row(
-            Modifier.fillMaxWidth().clip(Shapes.md).background(dc.input).padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+            Modifier.fillMaxWidth().clip(Shapes.md).background(dc.input).padding(start = 8.dp, top = 6.dp, bottom = 6.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconAction(Icons.Rounded.CalendarMonth, "Choisir la date et l'heure", { picking = true }, tint = dc.brand, size = 36.dp)

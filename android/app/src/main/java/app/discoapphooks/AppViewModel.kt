@@ -149,6 +149,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun appendText(text: String) = edit { appendText(text) }
     fun replaceMessageJson(i: Int, json: String) = edit { replaceMessageJson(i.toUInt(), json) }
     fun messageJson(i: Int): String = runCatching { engine.messageJson(i.toUInt()) }.getOrDefault("{}")
+    fun elementJson(path: String): String = runCatching { engine.elementJson(path) }.getOrDefault("{}")
     fun exportJson(pretty: Boolean = true): String = engine.exportJson(pretty)
     fun shareUrl(): String = engine.shareUrl()
 
@@ -235,17 +236,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     /** Sends messages in order through each target (sequential: keeps order). */
-    fun send(messageIndexes: List<Int>, targetKeys: List<String>) {
+    /** A channel the bot sends to (through its own webhook there). */
+    data class BotDestination(val guildId: String, val channelId: String, val label: String)
+
+    fun send(messageIndexes: List<Int>, targetKeys: List<String>, bot: BotDestination? = null) {
         if (sending) return
         val names = targets.associate { it.key to it.name }
-        sendRows = targetKeys.flatMap { k -> messageIndexes.map { SendRow(it, k, names[k] ?: k) } }
+        sendRows = targetKeys.flatMap { k -> messageIndexes.map { SendRow(it, k, names[k] ?: k) } } +
+            (bot?.let { b -> messageIndexes.map { SendRow(it, "bot:${b.guildId}:${b.channelId}", b.label) } } ?: emptyList())
         viewModelScope.launch {
             sending = true
             for (idx in sendRows.indices) {
                 val row = sendRows[idx]
                 update(idx) { it.copy(status = SendStatus.RUNNING) }
                 val result = withContext(Dispatchers.IO) {
-                    runCatching { engine.sendMessage(row.messageIndex.toUInt(), row.targetKey) }
+                    runCatching {
+                        if (row.targetKey.startsWith("bot:")) {
+                            val (_, gid, cid) = row.targetKey.split(":")
+                            engine.sendMessageViaBot(row.messageIndex.toUInt(), gid, cid)
+                        } else engine.sendMessage(row.messageIndex.toUInt(), row.targetKey)
+                    }
                 }
                 result.fold(
                     onSuccess = { o -> update(idx) { it.copy(status = SendStatus.OK, link = o.link, edited = o.edited) } },
@@ -318,12 +328,80 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var guildLoading by mutableStateOf(false); private set
 
     fun connectBot(token: String, onError: (String) -> Unit, onDone: () -> Unit) = io({ u: BotUser ->
-        hasBot = true; botUser = u; toast("Bot « ${u.name} » connecté"); loadGuild(); onDone()
+        hasBot = true; botUser = u; toast("Bot « ${u.name} » connecté"); loadGuild(); loadBotGuilds(); onDone()
     }, onError) { engine.connectBot(token) }
 
     fun disconnectBot() {
         runCatching { engine.disconnectBot() }
         hasBot = false; botUser = null; guild = null; guildError = null
+        botGuilds = null; botGuild = null; botGuildError = null
+    }
+
+    /** Servers the bot is in (send sheet). */
+    var botGuilds by mutableStateOf<List<uniffi.discohook_core.BotGuild>?>(null); private set
+    var botGuildsError by mutableStateOf<String?>(null); private set
+
+    fun loadBotGuilds() {
+        if (!hasBot) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { engine.botGuilds() } }
+                .onSuccess { list ->
+                    botGuilds = list; botGuildsError = null
+                    // Keep the chosen server if the bot is still in it, else the first one.
+                    val keep = settings.botGuildId?.takeIf { id -> list.any { it.id == id } }
+                    val pick = keep ?: guildIdOfTargets()?.takeIf { id -> list.any { it.id == id } } ?: list.firstOrNull()?.id
+                    if (pick != settings.botGuildId) updateSettings { it.copy(botGuildId = pick, botChannelId = null) }
+                    loadBotGuild()
+                }
+                .onFailure { botGuildsError = it.message }
+        }
+    }
+
+    /** Server where "send with the bot" posts, with its channels. */
+    var botGuild by mutableStateOf<GuildData?>(null); private set
+    var botGuildLoading by mutableStateOf(false); private set
+    var botGuildError by mutableStateOf<String?>(null); private set
+
+    private fun loadBotGuild(refresh: Boolean = false) {
+        val id = settings.botGuildId ?: run { botGuild = null; return }
+        viewModelScope.launch {
+            botGuildLoading = true
+            val r = withContext(Dispatchers.IO) { runCatching { engine.guildData(id, refresh) } }
+            botGuildLoading = false
+            r.onSuccess { g ->
+                botGuild = g; botGuildError = null
+                // Forget a channel that no longer exists.
+                if (settings.botChannelId != null && g.channels.none { it.id == settings.botChannelId }) {
+                    updateSettings { it.copy(botChannelId = null) }
+                }
+            }.onFailure { botGuild = null; botGuildError = it.message }
+        }
+    }
+
+    fun selectBotGuild(id: String) {
+        if (id == settings.botGuildId) return
+        updateSettings { it.copy(botGuildId = id, botChannelId = null) }
+        botGuild = null
+        loadBotGuild()
+    }
+
+    fun selectBotChannel(id: String) = updateSettings { it.copy(botChannelId = id) }
+
+    /** The chosen bot channel, ready to send to (null when not set). */
+    val botDestination: BotDestination?
+        get() {
+            val g = botGuild ?: return null
+            val c = g.channels.firstOrNull { it.id == settings.botChannelId } ?: return null
+            return BotDestination(g.id, c.id, "#${c.name} (bot)")
+        }
+
+    /** Reloads the bot's profile, its servers and the channels (bot or server changed). */
+    fun refreshBot() {
+        if (!hasBot) return
+        refreshBotUser()
+        loadBotGuilds()
+        loadBotGuild(refresh = true)
+        loadGuild(refresh = true)
     }
 
     private fun refreshBotUser() {
@@ -390,7 +468,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             runCatching { settings = engine.updateSettings(settings.copy(lastSeenVersion = current)) }
         }
-        if (settings.autoUpdateCheck && updateSource.isNotBlank()) checkForUpdates(manual = false)
+        if (settings.autoUpdateCheck && updateSource.isNotBlank()) {
+            lastUpdateCheck = System.currentTimeMillis()
+            checkForUpdates(manual = false)
+        }
     }
 
     fun checkForUpdates(manual: Boolean) {
@@ -406,8 +487,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             r.onSuccess { info ->
                 update = info
                 updateMessage = if (info == null) "DiscoAppHooks est à jour." else null
-                if (info != null && (manual || settings.dismissedUpdate != info.version) && banner == null) {
-                    if (!manual) banner = Banner.Available(info)
+                // The popup is shown once per new version (not at every periodic check).
+                if (info != null && !manual && banner == null && settings.dismissedUpdate != info.version && announced != info.version) {
+                    announced = info.version
+                    banner = Banner.Available(info)
                 }
             }.onFailure { updateMessage = it.message }
         }
@@ -552,12 +635,49 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ── live update checks ─────────────────────────────────────────────
+    // While the app is on screen, updates are checked every few minutes, so
+    // the popup shows up without restarting the app.
+    private var lastUpdateCheck = 0L
+    private var announced: String? = null
+    private var updateLoop: kotlinx.coroutines.Job? = null
+
+    fun onForeground() {
+        if (updateLoop?.isActive == true) return
+        updateLoop = viewModelScope.launch {
+            // Back on screen after a while: check right away, then every 10 min.
+            var interval = RESUME_CHECK_MS
+            while (true) {
+                val due = lastUpdateCheck + interval - System.currentTimeMillis()
+                interval = UPDATE_INTERVAL_MS
+                if (due > 0) delay(due)
+                if (settings.autoUpdateCheck && updateSource.isNotBlank() && downloadProgress == null) checkForUpdates(manual = false)
+                lastUpdateCheck = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun onBackground() {
+        updateLoop?.cancel()
+        updateLoop = null
+    }
+
+    /** Name shown for message [i]: its custom name, else "Message N". */
+    fun messageLabel(i: Int): String =
+        messages.getOrNull(i)?.str("_name")?.takeIf { it.isNotBlank() } ?: "Message ${i + 1}"
+
     // Must stay after every property declaration (Kotlin initialises in order).
     init {
         refreshBotUser()
+        loadBotGuilds()
         refreshAllTargets()
         loadGuild()
         startupUpdateLogic()
+    }
+
+    private companion object {
+        const val UPDATE_INTERVAL_MS = 10 * 60 * 1000L
+        const val RESUME_CHECK_MS = 2 * 60 * 1000L
     }
 
     override fun onCleared() {

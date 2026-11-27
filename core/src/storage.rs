@@ -53,6 +53,9 @@ pub struct Settings {
     pub dismissed_update: Option<String>,
     /// Last app version that ran (shows "what's new" after an update).
     pub last_seen_version: Option<String>,
+    /// Where "send with the bot" posts (chosen under Intégrations › Bot).
+    pub bot_guild_id: Option<String>,
+    pub bot_channel_id: Option<String>,
 }
 
 impl Default for Settings {
@@ -77,6 +80,8 @@ impl Default for Settings {
             auto_update_check: true,
             dismissed_update: None,
             last_seen_version: None,
+            bot_guild_id: None,
+            bot_channel_id: None,
         }
     }
 }

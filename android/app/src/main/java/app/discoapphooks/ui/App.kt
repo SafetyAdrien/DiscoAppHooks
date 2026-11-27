@@ -124,7 +124,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     var settingsJump by remember { mutableStateOf<Pair<String, Int>?>(null) }
     val jumpTo = { target: String -> section = Tab.YOU; settingsJump = target to ((settingsJump?.second ?: 0) + 1) }
     val goToAbout = { jumpTo("about") }
-    // "Connecter un bot" → Éditeur › Webhooks & Bots › Bot, unfolded
+    // "Connecter un bot" → Éditeur › Intégrations › Bot, unfolded
     var revealBots by remember { mutableIntStateOf(0) }
     val goToBots = {
         section = Tab.EDITOR
@@ -227,6 +227,8 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
         EditorDialog.AddTarget -> AddTargetDialog(vm) { dialog = null }
         is EditorDialog.EditTarget -> EditTargetDialog(vm, d.target, onDismiss = { dialog = null }, onConnectBot = { goToBots() })
         is EditorDialog.Json -> JsonEditorDialog(vm, d.messageIndex) { dialog = null }
+        is EditorDialog.ElementJson -> ElementJsonDialog(vm, d.path, d.title) { dialog = null }
+        is EditorDialog.RenameMessage -> RenameMessageDialog(vm, d.messageIndex) { dialog = null }
         is EditorDialog.Restore -> RestoreDialog(vm, d.messageIndex) { dialog = null }
         EditorDialog.AddMessage -> AddMessageDialog(vm) { dialog = null }
         is EditorDialog.Confirm -> ConfirmDialog(d.title, d.text, onConfirm = d.action, onDismiss = { dialog = null })
@@ -247,7 +249,7 @@ private fun Header(tab: Tab, vm: AppViewModel, onMenu: () -> Unit, onSend: () ->
     val dc = Dc.c
     Column(Modifier.fillMaxWidth().background(dc.bgPrimary)) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 16.dp, end = 8.dp),
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 16.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (tab == Tab.PREVIEW) {
@@ -264,7 +266,7 @@ private fun Header(tab: Tab, vm: AppViewModel, onMenu: () -> Unit, onSend: () ->
                     },
                     style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                if (tab == Tab.PREVIEW || tab == Tab.EDITOR) {
+                if (tab == Tab.PREVIEW) {
                     val target = vm.targets.firstOrNull { it.enabled }
                     Text(
                         "${vm.messages.size} message${if (vm.messages.size > 1) "s" else ""}" + (target?.let { " · ${it.name}" } ?: ""),

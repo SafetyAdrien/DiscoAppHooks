@@ -114,11 +114,7 @@ fun EditTargetDialog(vm: AppViewModel, target: WebhookTarget, onDismiss: () -> U
             }
             g == null -> ErrorBox(guildError)
             else -> {
-                val categories = g.channels.filter { it.kind == 4u }.associate { it.id to it.name }
-                val options = g.channels.filter { it.webhookCapable }
-                    .sortedWith(compareBy({ it.parentId?.let { p -> g.channels.firstOrNull { c -> c.id == p }?.position } ?: -1L }, { it.position }))
-                    .map { c -> c.id to (c.parentId?.let { categories[it]?.let { n -> "$n › " } } ?: "") + "#${c.name}" }
-                DSelect("Salon de destination", options, channel, { channel = it }, placeholder = "Choisir un salon")
+                ChannelPicker("Salon de destination", g, channel, { channel = it.id })
             }
         }
     }
@@ -145,13 +141,42 @@ fun ImportDialog(vm: AppViewModel, initial: String, onDismiss: () -> Unit) {
     }
 }
 
+/** Names a message (editor only, never sent to Discord). */
 @Composable
-fun JsonEditorDialog(vm: AppViewModel, index: Int, onDismiss: () -> Unit) {
-    var text by remember { mutableStateOf(vm.messageJson(index)) }
+fun RenameMessageDialog(vm: AppViewModel, index: Int, onDismiss: () -> Unit) {
+    val current = vm.messages.getOrNull(index)?.str("_name").orEmpty()
+    var name by remember { mutableStateOf(current) }
+    val apply = { vm.setText("/messages/$index/_name", name.trim()); onDismiss() }
+    DDialog("Renommer le message", onDismiss, confirmText = "Enregistrer", onConfirm = apply) {
+        DField(
+            name, { name = it }, "Nom", placeholder = "Message ${index + 1}", maxLength = 80, onDone = apply,
+            trailing = if (name.isNotEmpty()) ({ IconAction(Icons.Rounded.Close, "Effacer", { name = "" }, size = 28.dp) }) else null,
+        )
+        Hint("Pour t'y retrouver dans l'éditeur : le nom n'est pas envoyé sur Discord. Laisse vide pour revenir à « Message ${index + 1} ».")
+    }
+}
+
+@Composable
+fun JsonEditorDialog(vm: AppViewModel, index: Int, onDismiss: () -> Unit) =
+    JsonEditor(vm, "JSON du message ${index + 1}", vm.messageJson(index), { replaceMessageJson(index.toUInt(), it) }, onDismiss)
+
+@Composable
+fun ElementJsonDialog(vm: AppViewModel, path: String, title: String, onDismiss: () -> Unit) =
+    JsonEditor(vm, title, vm.elementJson(path), { replaceElementJson(path, it) }, onDismiss)
+
+@Composable
+private fun JsonEditor(
+    vm: AppViewModel,
+    title: String,
+    initial: String,
+    apply: uniffi.discohook_core.Engine.(String) -> uniffi.discohook_core.Snapshot,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(initial) }
     var error by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
-    DDialog("JSON du message ${index + 1}", onDismiss, confirmText = "Appliquer", onConfirm = {
-        error = vm.tryEdit { replaceMessageJson(index.toUInt(), text) }
+    DDialog(title, onDismiss, confirmText = "Appliquer", onConfirm = {
+        error = vm.tryEdit { apply(text) }
         if (error == null) onDismiss()
     }) {
         ErrorBox(error)
@@ -249,6 +274,9 @@ fun SendSheet(vm: AppViewModel, onDismiss: () -> Unit, onAddTarget: () -> Unit) 
     val messages = vm.messages
     var selectedTargets by remember { mutableStateOf(vm.targets.filter { it.enabled }.map { it.key }.toSet()) }
     var selectedMessages by remember { mutableStateOf(messages.indices.toSet()) }
+    // Send with the bot, in the channel chosen under Intégrations › Bot Discord
+    val botDest = vm.botDestination
+    var useBot by remember { mutableStateOf(vm.targets.isEmpty() && botDest != null) }
     ModalBottomSheet(
         onDismissRequest = { if (!vm.sending) { vm.clearSendRows(); onDismiss() } },
         sheetState = sheet, containerColor = dc.bgPrimary,
@@ -262,16 +290,32 @@ fun SendSheet(vm: AppViewModel, onDismiss: () -> Unit, onAddTarget: () -> Unit) 
                 SendResults(vm, clipboard)
                 return@Column
             }
-            if (vm.targets.isEmpty()) {
+            if (vm.targets.isEmpty() && !vm.hasBot) {
                 Hint("Aucun webhook : ajoute-en un pour envoyer.")
                 DButton("Ajouter un webhook", onAddTarget, icon = Icons.Rounded.Add, modifier = Modifier.fillMaxWidth())
                 return@Column
             }
-            SectionTitle("Webhooks")
-            for (t in vm.targets) {
-                CheckRow(t.key in selectedTargets, { selectedTargets = if (it) selectedTargets + t.key else selectedTargets - t.key }) {
-                    Avatar(t.avatarUrl, 28.dp); Spacer(Modifier.width(8.dp))
-                    Text(t.name, color = dc.text, fontWeight = FontWeight.Medium)
+            if (vm.targets.isNotEmpty()) {
+                SectionTitle("Webhooks")
+                for (t in vm.targets) {
+                    CheckRow(t.key in selectedTargets, { selectedTargets = if (it) selectedTargets + t.key else selectedTargets - t.key }) {
+                        Avatar(t.avatarUrl, 28.dp); Spacer(Modifier.width(8.dp))
+                        Text(t.name, color = dc.text, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            if (vm.hasBot) {
+                SectionTitle("Bot")
+                CheckRow(useBot && botDest != null, { if (botDest != null) useBot = it }) {
+                    Avatar(vm.botUser?.avatarUrl, 28.dp); Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Envoyer avec ${vm.botUser?.name ?: "le bot"}", color = dc.text, fontWeight = FontWeight.Medium)
+                        Text(
+                            botDest?.let { d -> "${d.label.removeSuffix(" (bot)")} · ${vm.botGuild?.name.orEmpty()}" }
+                                ?: "Choisis le salon d'envoi dans Intégrations › Bot Discord",
+                            color = if (botDest == null) dc.warning else dc.muted, fontSize = 12.sp,
+                        )
+                    }
                 }
             }
             SectionTitle("Messages")
@@ -280,7 +324,7 @@ fun SendSheet(vm: AppViewModel, onDismiss: () -> Unit, onAddTarget: () -> Unit) 
                 val errors = vm.issuesUnder("/messages/$i").count { it.severity == uniffi.discohook_core.Severity.ERROR }
                 CheckRow(i in selectedMessages, { selectedMessages = if (it) selectedMessages + i else selectedMessages - i }) {
                     Column(Modifier.weight(1f)) {
-                        Text("Message ${i + 1}", color = dc.text, fontWeight = FontWeight.Medium)
+                        Text(vm.messageLabel(i), color = dc.text, fontWeight = FontWeight.Medium)
                         Text(
                             when {
                                 errors > 0 -> "$errors erreur(s) : sera refusé"
@@ -294,10 +338,11 @@ fun SendSheet(vm: AppViewModel, onDismiss: () -> Unit, onAddTarget: () -> Unit) 
                     if (editing) Badge("MODIF", dc.warning)
                 }
             }
-            val n = selectedMessages.size * selectedTargets.size
+            val bot = botDest?.takeIf { useBot }
+            val n = selectedMessages.size * (vm.targets.count { it.key in selectedTargets } + if (bot != null) 1 else 0)
             DButton(
                 if (n <= 1) "Envoyer" else "Envoyer ($n envois)",
-                { vm.send(selectedMessages.sorted(), vm.targets.map { it.key }.filter { it in selectedTargets }) },
+                { vm.send(selectedMessages.sorted(), vm.targets.map { it.key }.filter { it in selectedTargets }, bot) },
                 icon = Icons.AutoMirrored.Rounded.Send, modifier = Modifier.fillMaxWidth(), enabled = n > 0,
             )
             Hint("Les messages partent dans l'ordre, un webhook après l'autre.")
@@ -334,7 +379,7 @@ private fun SendResults(vm: AppViewModel, clipboard: androidx.compose.ui.platfor
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text("Message ${row.messageIndex + 1} → ${row.targetName}", color = dc.text, fontWeight = FontWeight.Medium)
+                Text("${vm.messageLabel(row.messageIndex)} → ${row.targetName}", color = dc.text, fontWeight = FontWeight.Medium)
                 when (row.status) {
                     SendStatus.OK -> Text(if (row.edited) "Modifié" else "Envoyé", color = dc.positive, fontSize = 12.sp)
                     SendStatus.ERROR -> Text(row.detail ?: "Erreur", color = dc.danger, fontSize = 12.sp)

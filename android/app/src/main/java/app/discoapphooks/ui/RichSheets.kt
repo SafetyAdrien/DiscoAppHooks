@@ -23,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -442,7 +441,9 @@ fun MentionSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit, on
                             for ((cid, cname) in categories) {
                                 val list = byCategory[cid] ?: continue
                                 Text(cname.uppercase(), color = dc.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 2.dp))
-                                for (c in list) MentionRow(c.name, null, null, { MentionIcon(channelIcon(c.kind)) }) { pick("<#${c.id}>") }
+                                for (c in list) MentionRow(c.name, null, null, {
+                                    Box(Modifier.size(32.dp).clip(CircleShape).background(Dc.c.bgTertiary), contentAlignment = Alignment.Center) { ChannelIcon(c, 18.dp) }
+                                }) { pick("<#${c.id}>") }
                             }
                         }
                     }
@@ -453,13 +454,6 @@ fun MentionSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit, on
     }
 }
 
-fun channelIcon(kind: UInt): ImageVector = when (kind) {
-    2u, 13u -> Icons.AutoMirrored.Rounded.VolumeUp
-    5u -> Icons.Rounded.Campaign
-    15u -> Icons.Rounded.Forum
-    16u -> Icons.Rounded.PhotoLibrary
-    else -> Icons.Rounded.Tag
-}
 
 @Composable
 private fun BotNeededCard(onConnectBot: () -> Unit) {

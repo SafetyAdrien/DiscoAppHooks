@@ -20,6 +20,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -264,8 +267,8 @@ fun MenuDivider() {
 }
 
 /**
- * Up / down / overflow actions for any list element ("box"). The overflow
- * sheet always offers duplicate & delete and can be extended.
+ * Actions of a list element ("box"), inline in its header like Discohook:
+ * edit (JSON), duplicate, delete, and ⋯ for moving and extra entries.
  */
 @Composable
 fun ItemActions(
@@ -275,22 +278,37 @@ fun ItemActions(
     onDelete: () -> Unit,
     onDuplicate: (() -> Unit)? = null,
     canDuplicate: Boolean = true,
+    /** Pencil: edits this element's JSON (path + dialog title)… */
+    jsonPath: String? = null,
+    jsonTitle: String = "JSON",
+    /** …or a custom edit action, with its accessibility label. */
+    onEdit: (() -> Unit)? = null,
+    editLabel: String = "Modifier (JSON)",
     extra: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit = {},
 ) {
+    val dialogs = LocalDialogs.current
     var menu by remember { mutableStateOf(false) }
-    IconAction(Icons.Rounded.MoreHoriz, "Actions", { menu = true }, size = 36.dp)
+    val edit = onEdit ?: jsonPath?.let { p -> { dialogs(EditorDialog.ElementJson(p, jsonTitle)) } }
+    if (edit != null) HeaderAction(Icons.Outlined.Edit, editLabel, edit)
+    if (onDuplicate != null) HeaderAction(Icons.Outlined.ContentCopy, "Dupliquer", onDuplicate, enabled = canDuplicate)
+    HeaderAction(Icons.Outlined.Delete, "Supprimer", onDelete)
+    HeaderAction(Icons.Rounded.MoreHoriz, "Plus d'actions", { menu = true })
     DMenu(menu, { menu = false }) {
         DMenuItem("Monter", Icons.Rounded.ArrowUpward, { menu = false; onMove(index, index - 1) }, enabled = index > 0)
         MenuDivider()
         DMenuItem("Descendre", Icons.Rounded.ArrowDownward, { menu = false; onMove(index, index + 1) }, enabled = index < count - 1)
-        MenuDivider()
-        if (onDuplicate != null) {
-            DMenuItem("Dupliquer", Icons.Rounded.ContentCopy, { menu = false; onDuplicate() }, enabled = canDuplicate)
-            MenuDivider()
-        }
         extra { menu = false }
-        DMenuItem("Supprimer", Icons.Rounded.Delete, { menu = false; onDelete() }, danger = true)
     }
+}
+
+/** Small icon button of a box header. */
+@Composable
+private fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, enabled: Boolean = true) {
+    val tint = Dc.c.interactive
+    Box(
+        Modifier.size(32.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, description, tint = if (enabled) tint else tint.copy(alpha = 0.3f), modifier = Modifier.size(18.dp)) }
 }
 
 // ── boxes ──────────────────────────────────────────────────────────────
@@ -311,7 +329,7 @@ fun DBox(
     initiallyOpen: Boolean = false,
     issuePath: String? = null,
     badge: String? = null,
-    /** Drag & drop: modifier carrying the drag gesture (shows a handle). */
+    /** Drag & drop: modifier carrying the drag gesture (long press on the header). */
     dragHandle: Modifier? = null,
     dragging: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
@@ -352,34 +370,39 @@ fun DBox(
         Row(
             Modifier
                 .fillMaxWidth()
+                // Long press anywhere on the header drags the element (when reorderable).
+                .then(dragHandle ?: Modifier)
                 .clickable { setOpen(!open) }
-                .padding(start = if (accent != null) 14.dp else 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-                .heightIn(min = if (level == 0) 52.dp else 46.dp),
+                .padding(start = if (accent != null) 10.dp else 6.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
+                .heightIn(min = if (level == 0) 44.dp else 40.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (dragHandle != null) {
-                Box(
-                    dragHandle.size(width = 26.dp, height = 40.dp).clip(Shapes.sm),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.DragIndicator, "Maintenir pour déplacer", tint = if (dragging) dc.brand else dc.muted, modifier = Modifier.size(22.dp)) }
-                Spacer(Modifier.width(2.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        title,
-                        color = dc.header,
-                        fontSize = if (level == 0) 16.sp else 15.sp,
-                        fontWeight = if (level == 0) FontWeight.Bold else FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (badge != null) {
-                        Spacer(Modifier.width(6.dp))
-                        Badge(badge)
-                    }
+            // Open / close arrow, on the left
+            Icon(
+                Icons.Rounded.ExpandMore, if (open) "Replier" else "Déplier",
+                tint = if (dragging) dc.brand else dc.interactive,
+                modifier = Modifier.padding(horizontal = 4.dp).size(22.dp).rotate(rotation),
+            )
+            Spacer(Modifier.width(4.dp))
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    color = dc.header,
+                    fontSize = if (level == 0) 16.sp else 15.sp,
+                    fontWeight = if (level == 0) FontWeight.Bold else FontWeight.SemiBold,
+                    // The title has priority; the subtitle takes what is left.
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (badge != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Badge(badge)
                 }
                 if (!subtitle.isNullOrBlank()) {
-                    Text(subtitle, color = dc.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        subtitle, color = dc.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                 }
             }
             if (severity != null) {
@@ -390,16 +413,11 @@ fun DBox(
                 )
             }
             actions()
-            Icon(
-                Icons.Rounded.ExpandMore, if (open) "Replier" else "Déplier",
-                tint = dc.interactive,
-                modifier = Modifier.padding(horizontal = 6.dp).size(22.dp).rotate(rotation),
-            )
         }
         AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             CompositionLocalProvider(LocalBoxLevel provides level + 1) {
                 Column(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 14.dp, top = 2.dp),
+                    Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     content = content,
                 )
@@ -435,7 +453,7 @@ fun <T> ReorderBoxes(
         onMove = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove) },
     ) { index, item, dragging ->
         key(itemKey(item)) {
-            val handle = Modifier.draggableHandle(
+            val handle = Modifier.longPressDraggableHandle(
                 onDragStarted = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
             )
             content(index, item, handle, dragging)
@@ -585,7 +603,7 @@ fun DField(
                     if (tools && rich != null && richActions != null) {
                         // Writing tools, side by side at the top-left of the input
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 4.dp),
+                            Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             InputTool(Icons.Rounded.PermMedia, "Importer un fichier ou un média") { richActions.openImport(active) }

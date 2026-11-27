@@ -124,7 +124,7 @@ private fun ComponentItem(
         c.key, label, subtitle = summary(c), accent = accent, issuePath = p,
         dragHandle = handle, dragging = dragging,
         actions = {
-            ItemActions(i, siblings.size, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }) { dismiss ->
+            ItemActions(i, siblings.size, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }, jsonPath = p, jsonTitle = "JSON · $label") { dismiss ->
                 MoveMenuEntries(vm, arrPath, i, c, siblings, parent, dismiss)
             }
         },
@@ -222,7 +222,7 @@ private fun GalleryEditor(vm: AppViewModel, p: String, c: JsonObject, data: Json
             val ip = "$p/items/$gi"
             DBox(
                 item.key, "Média ${gi + 1}", subtitle = item.child("media")?.str("url"), issuePath = ip,
-                actions = { ItemActions(gi, items.size, { a, b -> vm.move("$p/items", a, b) }, { vm.remove(ip) }, { vm.duplicate(ip) }, items.size < max) },
+                actions = { ItemActions(gi, items.size, { a, b -> vm.move("$p/items", a, b) }, { vm.remove(ip) }, { vm.duplicate(ip) }, items.size < max, jsonPath = ip, jsonTitle = "JSON du média ${gi + 1}") },
             ) {
                 MediaUrlField(vm, "$ip/media/url", item.child("media")?.str("url"), "URL", data)
                 PathField(vm, "$ip/description", item.str("description"), "Description", placeholder = "Texte alternatif")
@@ -263,7 +263,7 @@ fun ActionRowEditor(
         issuePath = p,
         dragHandle = handle, dragging = dragging,
         actions = {
-            ItemActions(i, count, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }) { dismiss ->
+            ItemActions(i, count, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }, jsonPath = p, jsonTitle = "JSON de la rangée") { dismiss ->
                 if (parent is ParentContainer) {
                     DMenuItem("Sortir du conteneur", Icons.AutoMirrored.Rounded.Logout, {
                         dismiss(); vm.relocate(p, parent.arrayPath, (parent.index + 1).toLong())
@@ -279,7 +279,7 @@ fun ActionRowEditor(
                     DBox(
                         child.key, child.str("label") ?: child.child("emoji")?.str("name") ?: "Bouton ${ci + 1}",
                         subtitle = styleName(child.int("style")), issuePath = cp,
-                        actions = { ItemActions(ci, children.size, { a, b -> vm.move("$p/components", a, b) }, { vm.remove(cp) }, { vm.duplicate(cp) }, children.size < max) },
+                        actions = { ItemActions(ci, children.size, { a, b -> vm.move("$p/components", a, b) }, { vm.remove(cp) }, { vm.duplicate(cp) }, children.size < max, jsonPath = cp, jsonTitle = "JSON du bouton") },
                     ) { ButtonFields(vm, cp, child) }
                 } else {
                     SelectFields(vm, cp, child)
@@ -389,7 +389,7 @@ private fun SelectFields(vm: AppViewModel, p: String, s: JsonObject) {
                 val op = "$p/options/$oi"
                 DBox(
                     o.key, o.str("label") ?: "Option ${oi + 1}", subtitle = o.str("value"), issuePath = op,
-                    actions = { ItemActions(oi, options.size, { a, b -> vm.move("$p/options", a, b) }, { vm.remove(op) }, { vm.duplicate(op) }, options.size < max) },
+                    actions = { ItemActions(oi, options.size, { a, b -> vm.move("$p/options", a, b) }, { vm.remove(op) }, { vm.duplicate(op) }, options.size < max, jsonPath = op, jsonTitle = "JSON de l'option") },
                 ) {
                     PathField(vm, "$op/label", o.str("label"), "Libellé", maxLength = vm.limits.optionText.toInt())
                     PathField(vm, "$op/value", o.str("value"), "Valeur", maxLength = vm.limits.optionText.toInt())
