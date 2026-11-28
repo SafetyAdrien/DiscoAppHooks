@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
@@ -103,6 +104,13 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     var importing by remember { mutableStateOf<String?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    // Android 13+: the "bot online" notification needs the permission (asked once the bot is online)
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(vm.hasBot && vm.settings.botOnline) {
+        if (vm.hasBot && vm.settings.botOnline && android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
     val pending = vm.pendingImport
     LaunchedEffect(pending) { if (pending != null) { importing = pending; vm.pendingImport = null } }
 
@@ -115,6 +123,9 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
 
     val wide = LocalConfiguration.current.screenWidthDp >= 840 || vm.settings.dualPane
     var section by remember { mutableStateOf(Tab.EDITOR) }
+    // "Vous" = profile; its gear opens the settings
+    var settingsOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.openProfile) { if (vm.openProfile) { section = Tab.YOU; settingsOpen = false; vm.openProfile = false } }
     val current = section
     // The preview opens from a floating bubble (or sits beside the editor on wide screens)
     var previewOpen by remember { mutableStateOf(false) }
@@ -125,7 +136,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     var emojiFor by remember { mutableStateOf<ActiveField?>(null) }
     // Jump to a section of the "Vous" tab: (section id, request counter)
     var settingsJump by remember { mutableStateOf<Pair<String, Int>?>(null) }
-    val jumpTo = { target: String -> section = Tab.YOU; settingsJump = target to ((settingsJump?.second ?: 0) + 1) }
+    val jumpTo = { target: String -> section = Tab.YOU; settingsOpen = true; settingsJump = target to ((settingsJump?.second ?: 0) + 1) }
     val goToAbout = { jumpTo("about") }
     // "Connecter un bot" → Éditeur › Intégrations › Bot, unfolded
     var revealBots by remember { mutableIntStateOf(0) }
@@ -144,7 +155,9 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     val imeVisible = WindowInsets.isImeVisible
     LaunchedEffect(current) { if (current != Tab.EDITOR) focusManager.clearFocus() }
 
-    BackHandler(enabled = section != Tab.EDITOR) { section = Tab.EDITOR }
+    BackHandler(enabled = section != Tab.EDITOR || settingsOpen) {
+        if (settingsOpen) settingsOpen = false else section = Tab.EDITOR
+    }
 
     CompositionLocalProvider(LocalDialogs provides { dialog = it }, LocalRichActions provides richActions, LocalConnectBot provides goToBots) {
       Box(Modifier.fillMaxSize()) {
@@ -154,8 +167,10 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                 SnackbarHost(snackbar) { Snackbar(it, containerColor = dc.bgFloating, contentColor = dc.header, shape = app.discoapphooks.ui.theme.Shapes.md) }
             },
             topBar = {
-                Header(
+                // the profile page runs edge to edge (banner at the top), like Discord
+                if (!(section == Tab.YOU && !settingsOpen)) Header(
                     current, vm,
+                    onBack = if (section == Tab.YOU && settingsOpen) ({ settingsOpen = false }) else null,
                     onMenu = { menu = true },
                     onSend = { focusManager.clearFocus(); showSend = true },
                     onNewBackup = { vm.saveBackup("Sauvegarde du ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date())}") },
@@ -163,14 +178,15 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
             },
             bottomBar = {
                 if (!imeVisible) {
-                    TabBar(current, vm.errorCount) { section = it }
+                    TabBar(current, vm.errorCount) { section = it; settingsOpen = false }
                 }
             },
         ) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) {
                 when (section) {
                     Tab.BACKUPS -> BackupsScreen(vm, onLoaded = { section = Tab.EDITOR })
-                    Tab.YOU -> SettingsScreen(vm, onEditTheme, settingsJump)
+                    Tab.YOU -> if (settingsOpen) SettingsScreen(vm, onEditTheme, settingsJump)
+                        else ProfileScreen(vm, onOpenSettings = { settingsOpen = true }, onConnectBot = goToBots, onBackupLoaded = { section = Tab.EDITOR })
                     else -> if (wide) {
                         Row(Modifier.fillMaxSize()) {
                             EditorPane(vm, Modifier.weight(1f), revealBots)
@@ -235,19 +251,23 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
 
 /** Discord mobile header: big bold title, round actions on the right. */
 @Composable
-private fun Header(tab: Tab, vm: AppViewModel, onMenu: () -> Unit, onSend: () -> Unit, onNewBackup: () -> Unit) {
+private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onMenu: () -> Unit, onSend: () -> Unit, onNewBackup: () -> Unit) {
     val dc = Dc.c
     Column(Modifier.fillMaxWidth().background(dc.bgPrimary)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 16.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onBack != null) {
+                IconAction(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", onBack)
+                Spacer(Modifier.width(4.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(
                     when (tab) {
                         Tab.EDITOR -> "Éditeur"
                         Tab.BACKUPS -> "Sauvegardes"
-                        Tab.YOU -> "Vous"
+                        Tab.YOU -> "Paramètres"
                     },
                     style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )

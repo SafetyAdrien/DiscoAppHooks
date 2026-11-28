@@ -10,6 +10,12 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 
 class DiscoApp : Application(), ImageLoaderFactory {
+    /**
+     * Process-wide Rust engine: it outlives the screen, so the bot's Gateway
+     * connection (kept by [BotPresenceService]) survives the activity.
+     */
+    val engine: uniffi.discohook_core.Engine by lazy { uniffi.discohook_core.Engine(filesDir.absolutePath) }
+
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
             .components {

@@ -1,6 +1,20 @@
 {
   "versions": [
     {
+      "version": "beta-0.7",
+      "date": "2026-11-28",
+      "title": "Ton profil Discord et ton bot en ligne",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "« Vous » affiche le profil de ton compte Discord, comme dans l'app Discord : bannière, avatar et décoration, badges, Nitro, date d'inscription et serveurs, via « Se connecter avec Discord » (lecture seule, ton compte n'est jamais utilisé pour publier)." },
+        { "kind": "feature", "text": "Tes sauvegardes se gèrent aussi depuis ton profil (onglet Sauvegardes)." },
+        { "kind": "feature", "text": "Ton bot passe en ligne dès que tu ajoutes son token : l'app le connecte à la Gateway Discord et le garde en ligne, même en arrière-plan (notification avec « Mettre hors ligne »)." },
+        { "kind": "feature", "text": "Vue du bot (icône robot en haut à droite de la bannière) : statut En ligne / Inactif / Ne pas déranger / Invisible, activité (Joue à, Écoute, Regarde, Participe à ou statut perso), profil du bot (nom, avatar, bannière, bio) et réponses à ses modaux." },
+        { "kind": "feature", "text": "En ligne, le bot répond à ses messages : un bouton avec un modal ouvre le formulaire, les réponses arrivent dans l'app, et les autres boutons ne finissent plus en « Échec de l'interaction »." },
+        { "kind": "change", "text": "Les paramètres s'ouvrent depuis l'engrenage « Paramètres » de la barre du profil." }
+      ]
+    },
+    {
       "version": "beta-0.6",
       "date": "2026-11-28",
       "title": "Emojis du serveur, vrais boutons Discord et nouveau pied de page",

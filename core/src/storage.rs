@@ -56,6 +56,18 @@ pub struct Settings {
     /// Where "send with the bot" posts (chosen under Intégrations › Bot).
     pub bot_guild_id: Option<String>,
     pub bot_channel_id: Option<String>,
+    /// Keep the bot online (Gateway) while the app runs
+    pub bot_online: bool,
+    /// Bot activity text (custom status, game, show…)
+    pub bot_status_text: Option<String>,
+    /// Bot online status: "online", "idle", "dnd" or "invisible"
+    pub bot_presence_status: String,
+    /// Activity type: 0 plays, 2 listens, 3 watches, 4 custom status, 5 competes
+    pub bot_activity_type: u32,
+    /// OAuth2 application used for "Se connecter avec Discord"
+    pub account_client_id: Option<String>,
+    /// Personal note on the profile page (only visible here)
+    pub bot_note: Option<String>,
 }
 
 impl Default for Settings {
@@ -82,6 +94,12 @@ impl Default for Settings {
             last_seen_version: None,
             bot_guild_id: None,
             bot_channel_id: None,
+            bot_online: true,
+            bot_status_text: None,
+            bot_presence_status: "online".into(),
+            bot_activity_type: 4,
+            account_client_id: None,
+            bot_note: None,
         }
     }
 }
@@ -208,6 +226,22 @@ impl Storage {
         let path = self.dir.join("bot.json");
         match token {
             Some(t) => write_atomic(&path, serde_json::json!({ "token": t }).to_string().as_bytes()),
+            None => {
+                let _ = fs::remove_file(path);
+                Ok(())
+            }
+        }
+    }
+
+    /// OAuth2 access token of the user's Discord account (expiry in ms).
+    pub fn load_account_token(&self) -> Option<(String, i64)> {
+        let v: serde_json::Value = read_json(&self.dir.join("account.json"))?;
+        Some((v.get("token")?.as_str()?.to_string(), v.get("expires_ms").and_then(|e| e.as_i64()).unwrap_or(0)))
+    }
+    pub fn save_account_token(&self, token: Option<(&str, i64)>) -> Result<()> {
+        let path = self.dir.join("account.json");
+        match token {
+            Some((t, exp)) => write_atomic(&path, serde_json::json!({ "token": t, "expires_ms": exp }).to_string().as_bytes()),
             None => {
                 let _ = fs::remove_file(path);
                 Ok(())

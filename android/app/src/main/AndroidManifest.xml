@@ -5,12 +5,10 @@
     <!-- installing a downloaded update (asks the user on Android 8+) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <queries>
-        <!-- speech-to-text from the chat input bar -->
-        <intent>
-            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
-        </intent>
-    </queries>
+    <!-- keeps the user's bot online (Discord Gateway) in the background -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".DiscoApp"
@@ -21,6 +19,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.DiscoAppHooks">
 
+        <service
+            android:name=".BotPresenceService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user's own Discord bot connected to the Discord Gateway (online presence, answering its interactions)" />
+        </service>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -30,6 +37,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- "Se connecter avec Discord": Discord sends the browser back here -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="discoapphooks" android:host="oauth" />
             </intent-filter>
             <!-- Open Discohook share links directly in the app -->
             <intent-filter>

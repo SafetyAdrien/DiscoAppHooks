@@ -30,6 +30,11 @@ fastrand = "2"
 # rustls + bundled webpki roots: TLS works the same on Android 5.0 as on Android 15,
 # independent of the (often outdated) system certificate store of old devices.
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+# Discord Gateway (WebSocket) to keep the user's bot online and answer its
+# interactions; TLS through the same rustls + bundled roots as ureq.
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
 
 # Fast-to-build, small libraries for Android debug builds (the default dev
 # profile embeds ~60 MB of debug info per ABI).

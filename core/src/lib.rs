@@ -9,6 +9,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod account;
 pub mod attach;
 pub mod bot;
 pub mod color;
@@ -16,6 +17,7 @@ pub mod convert;
 pub mod editor;
 pub mod emoji;
 pub mod engine;
+pub mod gateway;
 pub mod error;
 pub mod markdown;
 pub mod share;

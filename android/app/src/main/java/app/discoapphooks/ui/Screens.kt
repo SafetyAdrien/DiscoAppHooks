@@ -14,6 +14,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,24 +70,29 @@ fun shareText(ctx: android.content.Context, text: String, title: String) {
 
 @Composable
 fun BackupsScreen(vm: AppViewModel, onLoaded: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().background(Dc.c.bgPrimary).verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+    ) { BackupsContent(vm, onLoaded) }
+}
+
+/** Backups list with its actions (Sauvegardes tab and profile). */
+@Composable
+fun BackupsContent(vm: AppViewModel, onLoaded: () -> Unit) {
     val dc = Dc.c
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { vm.refreshBackups() }
     var naming by remember { mutableStateOf<Pair<String?, String>?>(null) } // (id to rename or null = new, initial name)
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var menuFor by remember { mutableStateOf<uniffi.discohook_core.BackupInfo?>(null) }
-    LazyColumn(
-        Modifier.fillMaxSize().background(dc.bgPrimary),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        run {
             DButton("Sauvegarder l'éditeur actuel", { naming = null to "" }, icon = Icons.Rounded.Save, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(6.dp))
             Hint("Les sauvegardes restent sur cet appareil. Exporte-les en JSON pour les partager ou les ouvrir dans Discohook.")
         }
         if (vm.backups.isEmpty()) {
-            item {
+            run {
                 Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     ThingIcon(Icons.Rounded.Bookmarks, 64.dp, dc.bgSecondary, dc.interactive)
                     Spacer(Modifier.height(12.dp))
@@ -94,7 +101,7 @@ fun BackupsScreen(vm: AppViewModel, onLoaded: () -> Unit) {
                 }
             }
         }
-        items(vm.backups, key = { it.id }) { b ->
+        for (b in vm.backups) key(b.id) {
             Row(
                 Modifier
                     .fillMaxWidth()

@@ -13,8 +13,18 @@ use serde_json::{json, Value};
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct BotUser {
     pub id: String,
+    /// Display name (global name, else username)
     pub name: String,
     pub avatar_url: String,
+    /// Unique username (handle)
+    pub username: String,
+    pub banner_url: Option<String>,
+    /// Profile colour (RGB) used when there is no banner
+    pub accent_color: Option<u32>,
+    /// "About me": the application's description
+    pub bio: Option<String>,
+    /// Account creation (from the id), in ms since 1970
+    pub created_ms: i64,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -128,11 +138,48 @@ pub fn fetch_bot_user(token: &str) -> Result<BotUser> {
     if !me.get("bot").and_then(Value::as_bool).unwrap_or(false) {
         return Err(CoreError::Invalid("Ce token n'est pas celui d'un bot".into()));
     }
+    // "About me" of a bot = its application's description (optional)
+    let bio = get(token, "/applications/@me").ok().and_then(|a| get_str(&a, "description").map(String::from)).filter(|s| !s.trim().is_empty());
+    let banner_url = get_str(&me, "banner")
+        .map(|h| format!("https://cdn.discordapp.com/banners/{id}/{h}.{}?size=600", if h.starts_with("a_") { "gif" } else { "png" }));
     Ok(BotUser {
         id: id.into(),
         name: get_str(&me, "global_name").or(get_str(&me, "username")).unwrap_or("Bot").into(),
         avatar_url: user_avatar(id, get_str(&me, "avatar")),
+        username: get_str(&me, "username").unwrap_or("bot").into(),
+        banner_url,
+        accent_color: get_u64(&me, "accent_color").map(|c| c as u32),
+        bio,
+        created_ms: id.parse::<u64>().map(|v| ((v >> 22) + 1_420_070_400_000) as i64).unwrap_or(0),
     })
+}
+
+/// Changes the bot's own profile. Images are data URIs.
+/// Discord limits username changes (about twice an hour).
+pub fn update_profile(
+    token: &str,
+    username: Option<&str>,
+    avatar: Option<&str>,
+    banner: Option<&str>,
+    bio: Option<&str>,
+) -> Result<BotUser> {
+    let mut body = serde_json::Map::new();
+    if let Some(u) = username {
+        body.insert("username".into(), json!(u));
+    }
+    if let Some(a) = avatar {
+        body.insert("avatar".into(), json!(a));
+    }
+    if let Some(b) = banner {
+        body.insert("banner".into(), json!(b));
+    }
+    if !body.is_empty() {
+        request_auth("PATCH", &format!("{API}/users/@me"), Body::Json(&Value::Object(body)), Some(&auth(token)))?;
+    }
+    if let Some(d) = bio {
+        request_auth("PATCH", &format!("{API}/applications/@me"), Body::Json(&json!({ "description": d })), Some(&auth(token)))?;
+    }
+    fetch_bot_user(token)
 }
 
 pub fn parse_channels(v: &Value) -> Vec<GuildChannel> {

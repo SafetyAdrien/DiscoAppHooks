@@ -13,7 +13,7 @@ use crate::share;
 use crate::storage::{BackupInfo, Settings, Storage, StoredTarget};
 use crate::theme::{self, ThemePalette};
 use crate::util::{
-    assign_keys, button_style as bs, component_type as ct, get_arr, get_str, random_key, strip_private,
+    assign_keys, button_style as bs, component_type as ct, get_arr, get_str, get_u64, random_key, strip_private,
     MESSAGE_FLAG_IS_COMPONENTS_V2,
 };
 use crate::bot::{self, BotUser, GuildData};
@@ -96,6 +96,54 @@ pub struct Engine {
     storage: Storage,
     bot_token: Mutex<Option<String>>,
     guilds: Mutex<std::collections::HashMap<String, crate::bot::GuildData>>,
+    /// Gateway connection keeping the bot online (None = offline)
+    gateway: Mutex<Option<Arc<crate::gateway::Shared>>>,
+    /// Modal submissions received by earlier connections
+    past_submissions: Mutex<Vec<crate::gateway::ModalSubmission>>,
+}
+
+fn presence_config(st: &Settings) -> crate::gateway::PresenceConfig {
+    crate::gateway::PresenceConfig {
+        status: st.bot_presence_status.clone(),
+        activity_type: st.bot_activity_type,
+        text: st.bot_status_text.clone(),
+    }
+}
+
+/// Modals of the editor's buttons, for the Gateway (weak: no cycle with the engine).
+struct EditorModals(std::sync::Weak<Engine>);
+
+impl EditorModals {
+    fn find(&self, pred: &dyn Fn(&Value) -> Option<Value>) -> Option<Value> {
+        let engine = self.0.upgrade()?;
+        let doc = lock(&engine.inner).editor.doc.clone();
+        fn walk(v: &Value, pred: &dyn Fn(&Value) -> Option<Value>) -> Option<Value> {
+            if let Some(found) = pred(v) {
+                return Some(found);
+            }
+            match v {
+                Value::Object(m) => m.values().find_map(|c| walk(c, pred)),
+                Value::Array(a) => a.iter().find_map(|c| walk(c, pred)),
+                _ => None,
+            }
+        }
+        let mut found = walk(&doc, pred)?;
+        strip_private(&mut found);
+        Some(found)
+    }
+}
+
+impl crate::gateway::ModalSource for EditorModals {
+    fn modal_for_button(&self, custom_id: &str) -> Option<Value> {
+        self.find(&|v| {
+            (get_u64(v, "type") == Some(ct::BUTTON) && get_str(v, "custom_id") == Some(custom_id))
+                .then(|| v.get("_modal").filter(|m| m.is_object()).cloned())
+                .flatten()
+        })
+    }
+    fn modal_by_id(&self, custom_id: &str) -> Option<Value> {
+        self.find(&|v| v.get("_modal").filter(|m| get_str(m, "custom_id") == Some(custom_id)).cloned())
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -338,6 +386,8 @@ impl Engine {
             targets: Mutex::new(targets),
             bot_token: Mutex::new(storage.load_bot_token()),
             guilds: Mutex::new(Default::default()),
+            gateway: Mutex::new(None),
+            past_submissions: Mutex::new(vec![]),
             storage,
         }))
     }
@@ -519,6 +569,8 @@ impl Engine {
         self.storage.save_bot_token(Some(&token))?;
         *lock(&self.bot_token) = Some(token);
         lock(&self.guilds).clear();
+        // a new token: the previous connection belongs to the old bot
+        self.bot_go_offline();
         Ok(user)
     }
 
@@ -529,6 +581,158 @@ impl Engine {
             Some(t) => bot::fetch_bot_user(&t).map(Some),
             None => Ok(None),
         }
+    }
+
+    // ── bot presence (Gateway) ─────────────────────────────────────────
+
+    /// Puts the bot online: connects it to the Discord Gateway (kept alive,
+    /// reconnects by itself). Its buttons then open their modals.
+    pub fn bot_go_online(self: Arc<Self>) -> Result<()> {
+        let token = lock(&self.bot_token).clone().ok_or_else(|| CoreError::Invalid("Aucun bot connecté".into()))?;
+        let mut gw = lock(&self.gateway);
+        if let Some(g) = gw.as_ref() {
+            if !g.stopped() && g.presence().state != "error" {
+                return Ok(());
+            }
+        }
+        if let Some(old) = gw.take() {
+            old.stop();
+            lock(&self.past_submissions).splice(0..0, old.submissions());
+        }
+        let status = presence_config(&lock(&self.inner).settings);
+        let source = Arc::new(EditorModals(Arc::downgrade(&self)));
+        *gw = Some(crate::gateway::start(token, status, source));
+        Ok(())
+    }
+
+    /// Takes the bot offline (closes the Gateway connection).
+    pub fn bot_go_offline(&self) {
+        if let Some(g) = lock(&self.gateway).take() {
+            g.stop();
+            lock(&self.past_submissions).splice(0..0, g.submissions());
+        }
+    }
+
+    pub fn bot_presence(&self) -> crate::gateway::BotPresence {
+        match lock(&self.gateway).as_ref() {
+            Some(g) => g.presence(),
+            None => crate::gateway::BotPresence { state: "offline".into(), detail: None, guilds: 0 },
+        }
+    }
+
+    /// Bot status dot ("online", "idle", "dnd", "invisible") and activity
+    /// (type 0 plays, 2 listens, 3 watches, 4 custom status, 5 competes).
+    /// Applied right away when the bot is online.
+    pub fn set_bot_presence(&self, status: String, activity_type: u32, text: Option<String>) -> Result<Settings> {
+        let text = text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let mut settings = lock(&self.inner).settings.clone();
+        settings.bot_presence_status = status;
+        settings.bot_activity_type = if matches!(activity_type, 0 | 2 | 3 | 4 | 5) { activity_type } else { 4 };
+        settings.bot_status_text = text;
+        let s = self.update_settings(settings)?;
+        if let Some(g) = lock(&self.gateway).as_ref() {
+            g.set_presence(presence_config(&lock(&self.inner).settings));
+        }
+        Ok(s)
+    }
+
+    // ── the user's Discord account (OAuth2) ──────────────────────────
+
+    /// Login page for "Se connecter avec Discord" (saves the client id).
+    pub fn account_login_url(&self, client_id: String) -> Result<String> {
+        let id = client_id.trim().to_string();
+        if !crate::util::is_snowflake(&id) {
+            return Err(CoreError::Invalid("ID d'application invalide (Portail développeur › ton application › Application ID)".into()));
+        }
+        let mut settings = lock(&self.inner).settings.clone();
+        settings.account_client_id = Some(id.clone());
+        self.update_settings(settings)?;
+        Ok(crate::account::authorize_url(&id))
+    }
+
+    /// Network. Finishes the login from Discord's redirect URL.
+    pub fn account_complete_login(&self, redirect_url: String) -> Result<crate::account::DiscordAccount> {
+        let (token, expires_in) = crate::account::parse_redirect(&redirect_url)?;
+        let account = crate::account::fetch_account(&token)?;
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+            + expires_in as i64 * 1000;
+        self.storage.save_account_token(Some((&token, expires)))?;
+        Ok(account)
+    }
+
+    fn account_token(&self) -> Option<String> {
+        let (token, expires) = self.storage.load_account_token()?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        if expires > 0 && now > expires {
+            let _ = self.storage.save_account_token(None);
+            return None;
+        }
+        Some(token)
+    }
+
+    pub fn has_account(&self) -> bool {
+        self.account_token().is_some()
+    }
+
+    /// Network. The signed-in account (None when signed out or expired).
+    pub fn account(&self) -> Result<Option<crate::account::DiscordAccount>> {
+        match self.account_token() {
+            Some(t) => crate::account::fetch_account(&t).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Network. Servers of the signed-in account.
+    pub fn account_guilds(&self) -> Result<Vec<crate::account::AccountGuild>> {
+        let t = self.account_token().ok_or_else(|| CoreError::Invalid("Non connecté".into()))?;
+        crate::account::fetch_guilds(&t)
+    }
+
+    pub fn account_logout(&self) -> Result<()> {
+        self.storage.save_account_token(None)
+    }
+
+    /// Modals filled in on Discord (newest first).
+    pub fn modal_submissions(&self) -> Vec<crate::gateway::ModalSubmission> {
+        let mut out = lock(&self.gateway).as_ref().map(|g| g.submissions()).unwrap_or_default();
+        out.extend(lock(&self.past_submissions).iter().cloned());
+        out
+    }
+
+    pub fn clear_modal_submissions(&self) {
+        if let Some(g) = lock(&self.gateway).as_ref() {
+            g.clear_submissions();
+        }
+        lock(&self.past_submissions).clear();
+    }
+
+    /// Network. Edits the bot's profile; images are local files.
+    pub fn update_bot_profile(
+        &self,
+        username: Option<String>,
+        avatar_path: Option<String>,
+        avatar_mime: Option<String>,
+        banner_path: Option<String>,
+        banner_mime: Option<String>,
+        bio: Option<String>,
+    ) -> Result<BotUser> {
+        let token = lock(&self.bot_token).clone().ok_or_else(|| CoreError::Invalid("Aucun bot connecté".into()))?;
+        let data_uri = |path: Option<String>, mime: Option<String>| -> Result<Option<String>> {
+            match path {
+                Some(p) => {
+                    let bytes = std::fs::read(&p)?;
+                    let mime = mime.unwrap_or_else(|| "image/png".into());
+                    Ok(Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))))
+                }
+                None => Ok(None),
+            }
+        };
+        let avatar = data_uri(avatar_path, avatar_mime)?;
+        let banner = data_uri(banner_path, banner_mime)?;
+        bot::update_profile(&token, username.as_deref(), avatar.as_deref(), banner.as_deref(), bio.as_deref())
     }
 
     /// Network. Servers the bot is in.
@@ -545,6 +749,7 @@ impl Engine {
         self.storage.save_bot_token(None)?;
         *lock(&self.bot_token) = None;
         lock(&self.guilds).clear();
+        self.bot_go_offline();
         Ok(())
     }
 
@@ -1026,6 +1231,12 @@ impl Engine {
 }
 
 /// Parses Discord markdown. Returns `{"jumbo": bool, "nodes": [...]}`.
+/// Redirect URI to register for "Se connecter avec Discord".
+#[uniffi::export]
+pub fn account_redirect_uri() -> String {
+    crate::account::REDIRECT_URI.to_string()
+}
+
 #[uniffi::export]
 pub fn parse_markdown(text: String, title: bool) -> String {
     let nodes = markdown::parse(&text, if title { Features::Title } else { Features::Full });

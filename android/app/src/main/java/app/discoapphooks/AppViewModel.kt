@@ -58,7 +58,7 @@ data class SendRow(
  * call runs on [Dispatchers.IO].
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
-    val engine = Engine(app.filesDir.absolutePath)
+    val engine: Engine = (app as DiscoApp).engine
     val limits = limits()
 
     var snapshot by mutableStateOf(engine.snapshot()); private set
@@ -401,13 +401,109 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var guildLoading by mutableStateOf(false); private set
 
     fun connectBot(token: String, onError: (String) -> Unit, onDone: () -> Unit) = io({ u: BotUser ->
-        hasBot = true; botUser = u; toast("Bot « ${u.name} » connecté"); loadGuild(); loadBotGuilds(); onDone()
+        hasBot = true; botUser = u; toast("Bot « ${u.name} » connecté"); loadGuild(); loadBotGuilds()
+        // Adding a bot puts it online right away
+        setBotOnline(true)
+        onDone()
     }, onError) { engine.connectBot(token) }
 
     fun disconnectBot() {
         runCatching { engine.disconnectBot() }
+        BotPresenceService.stop(getApplication())
+        refreshPresence()
         hasBot = false; botUser = null; guild = null; guildError = null
         botGuilds = null; botGuild = null; botGuildError = null
+    }
+
+    // ── bot online (Discord Gateway) ────────────────────────────────────
+
+    var botPresence by mutableStateOf(uniffi.discohook_core.BotPresence("offline", null, 0u)); private set
+    var modalSubmissions by mutableStateOf(listOf<uniffi.discohook_core.ModalSubmission>()); private set
+
+    /** Online = connected to the Gateway, kept alive in the background by a service. */
+    fun setBotOnline(on: Boolean) {
+        if (settings.botOnline != on) updateSettings { it.copy(botOnline = on) }
+        applyBotOnline()
+    }
+
+    private fun applyBotOnline() {
+        val ctx = getApplication<Application>()
+        if (hasBot && settings.botOnline) {
+            runCatching { engine.botGoOnline() }.onFailure { toast(it.message ?: "Connexion impossible") }
+            runCatching { BotPresenceService.start(ctx) }
+        } else {
+            engine.botGoOffline()
+            BotPresenceService.stop(ctx)
+        }
+        refreshPresence()
+    }
+
+    fun refreshPresence() {
+        botPresence = engine.botPresence()
+        modalSubmissions = engine.modalSubmissions()
+    }
+
+    fun clearModalSubmissions() {
+        engine.clearModalSubmissions(); refreshPresence()
+    }
+
+    /** Status dot ("online", "idle", "dnd", "invisible") and activity of the bot. */
+    fun setBotPresence(status: String, activityType: Int, text: String?) {
+        runCatching { settings = engine.setBotPresence(status, activityType.toUInt(), text) }.onFailure { toast(it.message ?: "Erreur") }
+    }
+
+    // ── the user's Discord account (OAuth2) ─────────────────────────────
+
+    var account by mutableStateOf<uniffi.discohook_core.DiscordAccount?>(null); private set
+    /** Ask the main screen to show "Vous" (after the Discord login). */
+    var openProfile by mutableStateOf(false)
+    var accountGuilds by mutableStateOf<List<uniffi.discohook_core.AccountGuild>?>(null); private set
+    var accountLoading by mutableStateOf(false); private set
+    var accountError by mutableStateOf<String?>(null); private set
+
+    fun loadAccount() {
+        if (!engine.hasAccount()) { account = null; accountGuilds = null; return }
+        viewModelScope.launch {
+            accountLoading = true
+            val a = withContext(Dispatchers.IO) { runCatching { engine.account() } }
+            val g = withContext(Dispatchers.IO) { runCatching { engine.accountGuilds() } }
+            accountLoading = false
+            a.onSuccess { account = it; accountError = null }.onFailure { accountError = it.message }
+            g.onSuccess { accountGuilds = it }
+        }
+    }
+
+    /** Discord's login page for the given application, or null (error toasted). */
+    fun accountLoginUrl(clientId: String): String? =
+        runCatching { engine.accountLoginUrl(clientId).also { settings = engine.settings() } }
+            .onFailure { toast(it.message ?: "Erreur") }.getOrNull()
+
+    fun completeAccountLogin(redirect: String, onError: (String) -> Unit, onDone: () -> Unit) =
+        io({ a: uniffi.discohook_core.DiscordAccount -> account = a; accountError = null; toast("Connecté en tant que ${a.name}"); loadAccount(); onDone() }, { e -> accountError = e; onError(e) }) {
+            engine.accountCompleteLogin(redirect)
+        }
+
+    fun logoutAccount() {
+        runCatching { engine.accountLogout() }
+        account = null; accountGuilds = null
+    }
+
+    fun setBotNote(text: String) = updateSettings { it.copy(botNote = text.ifBlank { null }) }
+
+    /** Edits the bot's name, avatar, banner and bio on Discord. */
+    fun updateBotProfile(name: String?, avatar: Uri?, banner: Uri?, bio: String?, onError: (String) -> Unit, onDone: () -> Unit) {
+        val ctx = getApplication<Application>()
+        fun copy(uri: Uri?, file: String): Pair<String?, String?> {
+            if (uri == null) return null to null
+            val f = File(ctx.cacheDir, file)
+            ctx.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
+            return f.absolutePath to (ctx.contentResolver.getType(uri) ?: "image/png")
+        }
+        io({ u: BotUser -> botUser = u; toast("Profil du bot mis à jour"); onDone() }, onError) {
+            val (ap, am) = copy(avatar, "bot-avatar")
+            val (bp, bm) = copy(banner, "bot-banner")
+            engine.updateBotProfile(name, ap, am, bp, bm, bio)
+        }
     }
 
     /** Servers the bot is in (send sheet). */
@@ -715,7 +811,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var announced: String? = null
     private var updateLoop: kotlinx.coroutines.Job? = null
 
+    private var presenceLoop: kotlinx.coroutines.Job? = null
+
     fun onForeground() {
+        if (presenceLoop?.isActive != true) presenceLoop = viewModelScope.launch {
+            while (true) { refreshPresence(); delay(1500) }
+        }
         if (updateLoop?.isActive == true) return
         updateLoop = viewModelScope.launch {
             // Back on screen after a while: check right away, then every 10 min.
@@ -731,6 +832,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onBackground() {
+        presenceLoop?.cancel()
         updateLoop?.cancel()
         updateLoop = null
     }
@@ -743,6 +845,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshBotUser()
         loadBotGuilds()
+        if (hasBot && settings.botOnline) applyBotOnline()
+        loadAccount()
         refreshAllTargets()
         loadGuild()
         startupUpdateLogic()
@@ -754,8 +858,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        // The engine belongs to the app (it may keep the bot online): only save.
         flushNow()
-        engine.destroy()
         super.onCleared()
     }
 }

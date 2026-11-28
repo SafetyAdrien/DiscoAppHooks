@@ -44,6 +44,13 @@ class MainActivity : ComponentActivity() {
 
     /** Discohook links (VIEW) and shared text (SEND) open the import dialog. */
     private fun handleIntent(intent: Intent?) {
+        // Back from Discord's login page (OAuth2 redirect with the token)
+        val data = intent?.data
+        if (intent?.action == Intent.ACTION_VIEW && data?.scheme == "discoapphooks" && data.host == "oauth") {
+            vm.completeAccountLogin(data.toString(), { vm.toast(it) }) {}
+            vm.openProfile = true
+            return
+        }
         val text = when (intent?.action) {
             Intent.ACTION_VIEW -> intent.dataString
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
