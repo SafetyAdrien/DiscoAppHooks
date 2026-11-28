@@ -179,53 +179,50 @@ fn new_message_data(settings: &Settings, v2: bool) -> Value {
 pub fn template(kind: &str) -> Result<Value> {
     let custom_id = || format!("dah_{}", random_key(8));
     Ok(match kind {
-        "embed" => json!({"title": "Nouvel embed", "color": 0x5865F2}),
-        "field" => json!({"name": "Nom du champ", "value": "Valeur", "inline": true}),
-        "action_row" => json!({"type": ct::ACTION_ROW, "components": [
-            {"type": ct::BUTTON, "style": bs::LINK, "label": "Lien", "url": "https://discord.com"}
-        ]}),
-        "button_link" => json!({"type": ct::BUTTON, "style": bs::LINK, "label": "Lien", "url": "https://discord.com"}),
-        "button" => json!({"type": ct::BUTTON, "style": bs::PRIMARY, "label": "Bouton", "custom_id": custom_id()}),
-        "string_select" => json!({"type": ct::STRING_SELECT, "custom_id": custom_id(), "placeholder": "Choisis une option",
-            "options": [{"label": "Option 1", "value": "option_1"}]}),
-        "select_option" => json!({"label": "Option", "value": format!("option_{}", random_key(4).to_lowercase())}),
+        "embed" => json!({"color": 0x5865F2}),
+        "field" => json!({"name": "", "value": ""}),
+        "action_row" => json!({"type": ct::ACTION_ROW, "components": [template("button_link")?]}),
+        "button_link" => json!({"type": ct::BUTTON, "style": bs::LINK, "label": "", "url": ""}),
+        "button" => json!({"type": ct::BUTTON, "style": bs::PRIMARY, "label": "", "custom_id": custom_id()}),
+        "string_select" => json!({"type": ct::STRING_SELECT, "custom_id": custom_id(),
+            "options": [{"label": "", "value": "option_1"}]}),
+        "select_option" => json!({"label": "", "value": format!("option_{}", random_key(4).to_lowercase())}),
         "user_select" => json!({"type": ct::USER_SELECT, "custom_id": custom_id()}),
         "role_select" => json!({"type": ct::ROLE_SELECT, "custom_id": custom_id()}),
         "mentionable_select" => json!({"type": ct::MENTIONABLE_SELECT, "custom_id": custom_id()}),
         "channel_select" => json!({"type": ct::CHANNEL_SELECT, "custom_id": custom_id()}),
         "select_row" => json!({"type": ct::ACTION_ROW, "components": [template("string_select")?]}),
-        "text_display" => json!({"type": ct::TEXT_DISPLAY, "content": "Du texte **en markdown**"}),
+        "text_display" => json!({"type": ct::TEXT_DISPLAY, "content": ""}),
         "container" => json!({"type": ct::CONTAINER, "accent_color": 0x5865F2, "components": [
-            {"type": ct::TEXT_DISPLAY, "content": "## Conteneur\nAjoute du texte, des sections, des galeries…"}
+            {"type": ct::TEXT_DISPLAY, "content": ""}
         ]}),
         "section" => json!({"type": ct::SECTION, "components": [
-            {"type": ct::TEXT_DISPLAY, "content": "Texte de la section"}
-        ], "accessory": {"type": ct::THUMBNAIL, "media": {"url": "https://cdn.discordapp.com/embed/avatars/0.png"}}}),
-        "thumbnail" => json!({"type": ct::THUMBNAIL, "media": {"url": "https://cdn.discordapp.com/embed/avatars/0.png"}}),
-        "media_gallery" => json!({"type": ct::MEDIA_GALLERY, "items": [
-            {"media": {"url": "https://cdn.discordapp.com/embed/avatars/1.png"}}
-        ]}),
-        "gallery_item" => json!({"media": {"url": "https://cdn.discordapp.com/embed/avatars/2.png"}}),
+            {"type": ct::TEXT_DISPLAY, "content": ""}
+        ], "accessory": template("thumbnail")?}),
+        // media start empty: paste a link or import images with the file button
+        "thumbnail" => json!({"type": ct::THUMBNAIL, "media": {"url": ""}}),
+        "media_gallery" => json!({"type": ct::MEDIA_GALLERY, "items": []}),
+        "gallery_item" => json!({"media": {"url": ""}}),
         "separator" => json!({"type": ct::SEPARATOR, "divider": true, "spacing": 1}),
         "file" => json!({"type": ct::FILE, "file": {"url": "attachment://"}}),
         // Native poll and its answers
-        "poll" => json!({"question": {"text": "Ta question ?"}, "answers": [
-            {"poll_media": {"text": "Oui", "emoji": {"name": "👍"}}},
-            {"poll_media": {"text": "Non", "emoji": {"name": "👎"}}}
+        "poll" => json!({"question": {"text": ""}, "answers": [
+            {"poll_media": {"text": ""}},
+            {"poll_media": {"text": ""}}
         ], "duration": 24, "allow_multiselect": false, "layout_type": 1}),
-        "poll_answer" => json!({"poll_media": {"text": "Réponse"}}),
+        "poll_answer" => json!({"poll_media": {"text": ""}}),
         // Modal opened by a button (shown by the user's bot)
-        "modal" => json!({"title": "Formulaire", "custom_id": format!("modal_{}", random_key(6).to_lowercase()), "components": [
+        "modal" => json!({"title": "", "custom_id": format!("modal_{}", random_key(6).to_lowercase()), "components": [
             template("modal_short")?
         ]}),
-        "modal_short" => json!({"type": 18, "label": "Ton pseudo", "component": {
-            "type": 4, "custom_id": format!("input_{}", random_key(4).to_lowercase()), "style": 1, "required": true, "placeholder": "Écris ici…"}}),
-        "modal_paragraph" => json!({"type": 18, "label": "Ton message", "component": {
+        "modal_short" => json!({"type": 18, "label": "", "component": {
+            "type": 4, "custom_id": format!("input_{}", random_key(4).to_lowercase()), "style": 1, "required": true}}),
+        "modal_paragraph" => json!({"type": 18, "label": "", "component": {
             "type": 4, "custom_id": format!("input_{}", random_key(4).to_lowercase()), "style": 2, "required": false, "max_length": 1000}}),
-        "modal_select" => json!({"type": 18, "label": "Ton choix", "component": {
-            "type": ct::STRING_SELECT, "custom_id": format!("select_{}", random_key(4).to_lowercase()), "placeholder": "Choisis une option",
-            "options": [{"label": "Option 1", "value": "option_1"}, {"label": "Option 2", "value": "option_2"}]}}),
-        "modal_text" => json!({"type": ct::TEXT_DISPLAY, "content": "Un texte d'explication **en markdown**"}),
+        "modal_select" => json!({"type": 18, "label": "", "component": {
+            "type": ct::STRING_SELECT, "custom_id": format!("select_{}", random_key(4).to_lowercase()),
+            "options": [{"label": "", "value": "option_1"}, {"label": "", "value": "option_2"}]}}),
+        "modal_text" => json!({"type": ct::TEXT_DISPLAY, "content": ""}),
         other => return Err(CoreError::Invalid(format!("Modèle inconnu : {other}"))),
     })
 }
@@ -478,8 +475,43 @@ impl Engine {
             if count >= validate::limits::MESSAGES {
                 return Err(CoreError::Invalid(format!("Maximum {} messages", validate::limits::MESSAGES)));
             }
-            let data = new_message_data(&i.settings, components_v2);
+            let mut data = new_message_data(&i.settings, components_v2);
+            // the profile is shared by every message (Intégrations › Webhooks › Profil)
+            if let Some(first) = get_arr(&i.editor.doc, "messages").first().and_then(|m| m.get("data")) {
+                for key in ["username", "avatar_url"] {
+                    match get_str(first, key).filter(|v| !v.is_empty()) {
+                        Some(v) => data[key] = json!(v),
+                        None => {
+                            if let Some(o) = data.as_object_mut() {
+                                o.shift_remove(key);
+                            }
+                        }
+                    }
+                }
+            }
             i.editor.insert("/messages", -1, json!({"data": data}))
+        })
+    }
+
+    /// Name or avatar (`username` / `avatar_url`) of every message at once:
+    /// the profile the webhook posts with. Empty = the webhook's own.
+    pub fn set_profile_all(&self, key: String, text: String) -> Result<Snapshot> {
+        if key != "username" && key != "avatar_url" {
+            return Err(CoreError::Invalid(format!("Champ de profil inconnu : {key}")));
+        }
+        self.edit(|i| {
+            i.editor.transform_typing(&format!("/_profile/{key}"), |doc| {
+                for m in doc.get_mut("messages").and_then(Value::as_array_mut).into_iter().flatten() {
+                    if let Some(d) = m.get_mut("data").and_then(Value::as_object_mut) {
+                        if text.is_empty() {
+                            d.shift_remove(&key);
+                        } else {
+                            d.insert(key.clone(), json!(text));
+                        }
+                    }
+                }
+                Ok(())
+            })
         })
     }
 
@@ -510,6 +542,15 @@ impl Engine {
 
     pub fn add_file(&self, message_index: u32, path: String, filename: String, content_type: String, size: u64) -> Result<Snapshot> {
         self.add_file_at(message_index, path, filename, content_type, size, None)
+    }
+
+    /// Attaches picked images / files and uses them at `target` (image,
+    /// thumbnail, icon, gallery…, see [`crate::attach::attach_media`]).
+    /// One undo step.
+    pub fn attach_media(&self, message_index: u32, files: Vec<crate::attach::MediaFile>, target: String) -> Result<Snapshot> {
+        self.edit(|i| {
+            i.editor.transform(|doc| crate::attach::attach_media(doc, message_index as usize, &files, &target).map(|_| ()))
+        })
     }
 
     /// Adds a local file and places it where the user was writing (see
@@ -700,6 +741,16 @@ impl Engine {
     pub fn account_guilds(&self) -> Result<Vec<crate::account::AccountGuild>> {
         let t = self.account_token().ok_or_else(|| CoreError::Invalid("Non connecté".into()))?;
         crate::account::fetch_guilds(&t)
+    }
+
+    /// Network (one request per server, can take a while). Discord's
+    /// "Server Booster" badge, which `/users/@me` doesn't carry: found from
+    /// the boost start date in each server. None = not boosting (or a login
+    /// from before the `guilds.members.read` scope).
+    pub fn account_boost_badge(&self, guild_ids: Vec<String>) -> Result<Option<crate::account::AccountBadge>> {
+        let t = self.account_token().ok_or_else(|| CoreError::Invalid("Non connecté".into()))?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        Ok(crate::account::fetch_boost_since(&t, &guild_ids)?.map(|since| crate::account::boost_badge(since, now)))
     }
 
     pub fn account_logout(&self) -> Result<()> {
@@ -1275,6 +1326,13 @@ pub fn account_redirect_uri() -> String {
 pub fn parse_markdown(text: String, title: bool) -> String {
     let nodes = markdown::parse(&text, if title { Features::Title } else { Features::Full });
     json!({"jumbo": !title && markdown::is_jumbo(&nodes), "nodes": nodes}).to_string()
+}
+
+/// Live markdown rendering of an input: styled ranges of the source text
+/// (markers kept), with the same rules as the preview.
+#[uniffi::export]
+pub fn highlight_markdown(text: String, title: bool) -> Vec<markdown::MdSpan> {
+    markdown::highlight(&text, if title { Features::Title } else { Features::Full })
 }
 
 /// Per-file upload check for a server boost tier (0 when unknown).

@@ -82,7 +82,7 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier, revealConnection
         modifier.fillMaxSize().background(dc.bgPrimary),
         state = listState,
         // bottom room so the end of the list can scroll above the preview bubble
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = LocalBottomInset.current + 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (vm.errorCount + vm.warningCount > 0) item(key = "issues") { IssuesBanner(vm) }
@@ -256,6 +256,8 @@ private fun TargetsBox(vm: AppViewModel) {
                 onCancel = if (vm.targets.isNotEmpty()) ({ adding = false }) else null,
             )
         }
+        // the profile messages are posted with, right after the webhooks
+        if (vm.targets.isNotEmpty()) WebhookProfileBox(vm)
         if (vm.targets.isNotEmpty() && !adding) {
             DButton(
                 "Ajouter un webhook", { adding = true }, icon = Icons.Rounded.Add,
@@ -500,11 +502,10 @@ fun MessageEditor(vm: AppViewModel, index: Int, m: JsonObject, count: Int, handl
             }
         },
     ) {
-        ProfileBox(vm, m.key, d, data)
         if (!v2) {
             PathField(
                 vm, "$d/content", data.str("content"), "Contenu", singleLine = false, minLines = 3,
-                maxLength = vm.limits.content.toInt(), placeholder = "Écris ton message… (markdown Discord)", tools = true,
+                maxLength = vm.limits.content.toInt(), placeholder = "Écris ton message… (markdown Discord)", tools = true, markdown = MdLevel.FULL,
             )
         }
         ThreadBox(vm, m, base, data)
@@ -528,23 +529,40 @@ private fun messageSubtitle(data: JsonObject): String {
     return "Vide"
 }
 
+/**
+ * Name and avatar the webhook posts with, for every message (Discord uses
+ * the webhook's own profile when they are empty). Shown once a webhook is
+ * added, right under it.
+ */
 @Composable
-private fun ProfileBox(vm: AppViewModel, key: String, d: String, data: JsonObject) {
-    // Without overrides, Discord uses the webhook's own profile.
-    val hook = vm.previewProfile.takeIf { vm.targets.isNotEmpty() || vm.hasBot }
-    val name = data.str("username")?.takeIf { it.isNotBlank() }
-    val avatar = data.str("avatar_url")?.takeIf { it.isNotBlank() }
+private fun WebhookProfileBox(vm: AppViewModel) {
+    val hook = vm.previewProfile
+    val msgs = vm.messages.map { it.child("data") ?: EmptyObj }
+    val first = msgs.firstOrNull() ?: EmptyObj
+    val name = first.str("username")?.takeIf { it.isNotBlank() }
+    val avatar = first.str("avatar_url")?.takeIf { it.isNotBlank() }
+    val mixed = msgs.map { it.str("username").orEmpty() to it.str("avatar_url").orEmpty() }.distinct().size > 1
     DBox(
-        "$key-profile", "Profil",
-        subtitle = name ?: hook?.name?.let { "$it (profil par défaut)" } ?: "Nom et avatar du webhook par défaut",
-        issuePath = "$d/username",
+        "webhook-profile", "Profil",
+        subtitle = name ?: "${hook.name} (profil du webhook)",
+        issuePath = "/messages/0/data/username",
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(avatar ?: hook?.avatarUrl, 44.dp)
+            Avatar(avatar ?: hook.avatarUrl, 44.dp)
             Spacer(Modifier.width(12.dp))
-            PathField(vm, "$d/username", data.str("username"), "Nom d'utilisateur", maxLength = vm.limits.username.toInt(), placeholder = hook?.name ?: "Nom par défaut du webhook")
+            DField(
+                first.str("username").orEmpty(), { vm.setProfile("username", it) }, "Nom d'utilisateur",
+                maxLength = vm.limits.username.toInt(), placeholder = hook.name, error = issueAt("/messages/0/data/username"),
+            )
         }
-        PathField(vm, "$d/avatar_url", data.str("avatar_url"), "URL de l'avatar", placeholder = if (hook != null) "Avatar de « ${hook.name} »" else "https://…", keyboardType = KeyboardType.Uri)
+        DField(
+            first.str("avatar_url").orEmpty(), { vm.setProfile("avatar_url", it) }, "URL de l'avatar",
+            placeholder = "Avatar de « ${hook.name} »", keyboardType = KeyboardType.Uri, error = issueAt("/messages/0/data/avatar_url"),
+        )
+        Hint(
+            if (mixed) "Tes messages avaient des profils différents : modifier ici applique le même à tous."
+            else "S'applique à tous les messages. Vide = le nom et l'avatar du webhook. (Un bot publie toujours avec son propre profil.)",
+        )
     }
 }
 
@@ -677,11 +695,11 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
             MediaUrlField(vm, "$p/author/icon_url", a?.str("icon_url"), "URL de l'icône", data)
         }
         DBox("${e.key}-body", "Corps", issuePath = "$p/title") {
-            PathField(vm, "$p/title", e.str("title"), "Titre", maxLength = vm.limits.embedTitle.toInt())
+            PathField(vm, "$p/title", e.str("title"), "Titre", maxLength = vm.limits.embedTitle.toInt(), markdown = MdLevel.TITLE)
             PathField(vm, "$p/url", e.str("url"), "URL du titre", keyboardType = KeyboardType.Uri, placeholder = "https://…")
             PathField(
                 vm, "$p/description", e.str("description"), "Description", singleLine = false, minLines = 3,
-                maxLength = vm.limits.embedDescription.toInt(), tools = true,
+                maxLength = vm.limits.embedDescription.toInt(), tools = true, markdown = MdLevel.FULL,
             )
             ColorField("Couleur", color, { vm.setNumber("$p/color", it) })
         }
@@ -694,14 +712,16 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
                 key(f.key) {
                     val fp = "$p/fields/$fi"
                     DBox(
-                        f.key, f.str("name")?.takeIf { it.isNotBlank() } ?: "Champ ${fi + 1}", issuePath = fp,
-                        subtitle = if (f.bool("inline") == true) "En ligne" else null,
+                        // a field is just a name and a value: "Champ N", its name as a hint
+                        f.key, "Champ ${fi + 1}", issuePath = fp,
+                        subtitle = f.str("name")?.takeIf { it.isNotBlank() }?.lineSequence()?.first(),
                         actions = {
                             ItemActions(fi, fields.size, { a, b -> vm.move("$p/fields", a, b) }, { vm.remove(fp) }, { vm.duplicate(fp) }, fields.size < vm.limits.fields.toInt(), jsonPath = fp, jsonTitle = "JSON du champ ${fi + 1}")
                         },
                     ) {
-                        PathField(vm, "$fp/name", f.str("name"), "Nom", maxLength = vm.limits.fieldName.toInt())
-                        PathField(vm, "$fp/value", f.str("value"), "Valeur", singleLine = false, minLines = 2, maxLength = vm.limits.fieldValue.toInt(), tools = true)
+                        // both required by Discord, as Discohook marks them
+                        PathField(vm, "$fp/name", f.str("name"), "Nom", maxLength = vm.limits.fieldName.toInt(), required = true, markdown = MdLevel.TITLE)
+                        PathField(vm, "$fp/value", f.str("value"), "Valeur", singleLine = false, minLines = 2, maxLength = vm.limits.fieldValue.toInt(), tools = true, required = true, markdown = MdLevel.FULL)
                         DSwitch("En ligne", f.bool("inline") == true, { vm.setBool("$fp/inline", it) }, subtitle = "Jusqu'à 3 champs côte à côte")
                     }
                 }
@@ -729,20 +749,40 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
 fun MediaUrlField(vm: AppViewModel, path: String, value: String?, label: String, data: JsonObject) {
     val names = (data.arr("_files") + data.arr("attachments")).mapNotNull { it.str("filename") }
     var menu by remember { mutableStateOf(false) }
+    val messageIndex = remember(path) { Regex("^/messages/(\\d+)/").find(path)?.groupValues?.get(1)?.toInt() }
+    // an embed's main image takes several pictures (Discord's 4-image gallery)
+    val multiple = remember(path) { Regex("/embeds/\\d+/image/url$").containsMatchIn(path) }
+    val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && messageIndex != null) vm.importMedia(messageIndex, listOf(uri), path)
+    }
+    val pickMany = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (messageIndex != null) vm.importMedia(messageIndex, uris, path)
+    }
     PathField(
         vm, path, value, label, keyboardType = KeyboardType.Uri, placeholder = "https://… ou attachment://…",
-        trailing = if (names.isEmpty()) null else ({
-            Box {
-                IconAction(Icons.Rounded.AttachFile, "Utiliser un fichier du message", { menu = true }, size = 28.dp)
-                DMenu(menu, { menu = false }, title = "Fichiers du message") {
-                    names.forEachIndexed { i, n ->
-                        if (i > 0) MenuDivider()
-                        DMenuItem(n, Icons.Rounded.AttachFile, { menu = false; vm.setText(path, "attachment://$n") })
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (messageIndex != null) {
+                    IconAction(
+                        Icons.Rounded.PermMedia, if (multiple) "Importer une ou plusieurs images" else "Importer une image",
+                        { if (multiple) pickMany.launch("image/*") else pickOne.launch("image/*") }, size = 28.dp,
+                    )
+                }
+                if (names.isNotEmpty()) Box {
+                    IconAction(Icons.Rounded.AttachFile, "Utiliser un fichier du message", { menu = true }, size = 28.dp)
+                    DMenu(menu, { menu = false }, title = "Fichiers du message") {
+                        names.forEachIndexed { i, n ->
+                            if (i > 0) MenuDivider()
+                            DMenuItem(n, Icons.Rounded.AttachFile, { menu = false; vm.setText(path, "attachment://$n") })
+                        }
                     }
                 }
             }
-        }),
+        },
     )
+    if (multiple && messageIndex != null) {
+        Hint("Plusieurs images : Discord les affiche en galerie dans cet embed (4 max).")
+    }
 }
 
 @Composable

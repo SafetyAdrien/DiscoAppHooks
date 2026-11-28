@@ -7,6 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
@@ -24,6 +27,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,10 +50,10 @@ import app.discoapphooks.ui.theme.themeBackground
 import app.discoapphooks.ui.theme.DiscordTheme
 import kotlinx.coroutines.launch
 
-private enum class Tab(val label: String, val icon: ImageVector) {
-    EDITOR("Éditeur", Icons.Rounded.EditNote),
+private enum class Tab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
+    EDITOR("Éditeur", Icons.Outlined.ChatBubbleOutline, Icons.Rounded.ChatBubble),
     // Backups live in the profile ("Vous" › Sauvegardes), not in a tab of their own
-    YOU("Vous", Icons.Rounded.AccountCircle),
+    YOU("Vous", Icons.Outlined.Person, Icons.Rounded.Person),
 }
 
 @Composable
@@ -122,10 +127,14 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
         }
     }
 
-    val wide = LocalConfiguration.current.screenWidthDp >= 840 || vm.settings.dualPane
+    // editor and preview side by side on tablets only (never on a phone, even in landscape)
+    val wide = LocalConfiguration.current.let { it.screenWidthDp >= 840 && it.smallestScreenWidthDp >= 600 }
     var section by remember { mutableStateOf(Tab.EDITOR) }
     // "Vous" = profile; its gear opens the settings
     var settingsOpen by remember { mutableStateOf(false) }
+    // Paramètres › Thèmes, a page of its own
+    var themesOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsOpen) { if (!settingsOpen) themesOpen = false }
     LaunchedEffect(vm.openProfile) { if (vm.openProfile) { section = Tab.YOU; settingsOpen = false; vm.openProfile = false } }
     val current = section
     // The preview opens from a floating bubble (or sits beside the editor on wide screens)
@@ -157,34 +166,43 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     LaunchedEffect(current) { if (current != Tab.EDITOR) focusManager.clearFocus() }
 
     BackHandler(enabled = section != Tab.EDITOR || settingsOpen) {
-        if (settingsOpen) settingsOpen = false else section = Tab.EDITOR
+        when {
+            themesOpen -> themesOpen = false
+            settingsOpen -> settingsOpen = false
+            else -> section = Tab.EDITOR
+        }
     }
 
-    CompositionLocalProvider(LocalDialogs provides { dialog = it }, LocalRichActions provides richActions, LocalConnectBot provides goToBots) {
+    CompositionLocalProvider(
+        LocalDialogs provides { dialog = it }, LocalRichActions provides richActions, LocalConnectBot provides goToBots,
+        LocalToolsLeft provides vm.settings.inputToolsLeft,
+    ) {
+      // The tab bar floats over the content: lists scroll behind it and pad
+      // their end with LocalBottomInset (toasts sit above it too).
+      val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+      val bottomInset = navInset + if (imeVisible) 0.dp else 84.dp
       Box(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = dc.bgPrimary,
             snackbarHost = {
-                SnackbarHost(snackbar) { Snackbar(it, containerColor = dc.bgFloating, contentColor = dc.header, shape = app.discoapphooks.ui.theme.Shapes.md) }
+                SnackbarHost(snackbar, Modifier.padding(bottom = if (imeVisible) 0.dp else 84.dp)) { Snackbar(it, containerColor = dc.bgFloating, contentColor = dc.header, shape = app.discoapphooks.ui.theme.Shapes.md) }
             },
             topBar = {
                 // the profile page runs edge to edge (banner at the top), like Discord
                 if (!(section == Tab.YOU && !settingsOpen)) Header(
                     current, vm,
-                    onBack = if (section == Tab.YOU && settingsOpen) ({ settingsOpen = false }) else null,
+                    onBack = if (section == Tab.YOU && settingsOpen) ({ if (themesOpen) themesOpen = false else settingsOpen = false }) else null,
+                    title = if (section == Tab.YOU && themesOpen) "Thèmes" else null,
                     onMenu = { menu = true },
                     onSend = { focusManager.clearFocus(); showSend = true },
                 )
             },
-            bottomBar = {
-                if (!imeVisible) {
-                    TabBar(current, vm.errorCount) { section = it; settingsOpen = false }
-                }
-            },
         ) { pad ->
-            Box(Modifier.fillMaxSize().padding(pad)) {
+            CompositionLocalProvider(LocalBottomInset provides bottomInset) {
+            Box(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding())) {
                 when (section) {
-                    Tab.YOU -> if (settingsOpen) SettingsScreen(vm, onEditTheme, settingsJump)
+                    Tab.YOU -> if (settingsOpen && themesOpen) ThemesScreen(vm, onEditTheme)
+                        else if (settingsOpen) SettingsScreen(vm, onOpenThemes = { themesOpen = true }, settingsJump)
                         else ProfileScreen(vm, onOpenSettings = { settingsOpen = true }, onConnectBot = goToBots, onBackupLoaded = { section = Tab.EDITOR })
                     else -> if (wide) {
                         Row(Modifier.fillMaxSize()) {
@@ -194,10 +212,25 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                         }
                     } else {
                         EditorPane(vm, revealConnections = revealBots)
-                        PreviewBubble(onOpen = { focusManager.clearFocus(); previewOpen = true })
+                        // the bubble stays above the floating tab bar
+                        Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) {
+                            PreviewBubble(onOpen = { focusManager.clearFocus(); previewOpen = true })
+                        }
                     }
                 }
             }
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            !imeVisible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
+        ) {
+            FloatingTabBar(
+                current, vm.errorCount, vm.account?.avatarUrl,
+                Modifier.navigationBarsPadding().padding(bottom = 12.dp),
+            ) { section = it; settingsOpen = false }
         }
         UpdateBanner(vm, onOpen = goToAbout, modifier = Modifier.align(Alignment.TopCenter))
       }
@@ -250,7 +283,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
 
 /** Discord mobile header: big bold title, round actions on the right. */
 @Composable
-private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onMenu: () -> Unit, onSend: () -> Unit) {
+private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onMenu: () -> Unit, onSend: () -> Unit, title: String? = null) {
     val dc = Dc.c
     Column(Modifier.fillMaxWidth().background(dc.bgPrimary)) {
         Row(
@@ -263,7 +296,7 @@ private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onM
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    when (tab) {
+                    title ?: when (tab) {
                         Tab.EDITOR -> "Éditeur"
                         Tab.YOU -> "Paramètres"
                     },
@@ -290,36 +323,79 @@ private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onM
     }
 }
 
-/** Discord mobile bottom tab bar. */
+/** Height the floating tab bar takes over the content (scroll lists pad their end with it). */
+val LocalBottomInset = staticCompositionLocalOf { 0.dp }
+
+/**
+ * Floating tab bar: a detached pill over the content (the content scrolls
+ * behind it). The selected tab expands into a coloured capsule with its
+ * label; "Vous" shows the account's avatar, like Discord.
+ */
 @Composable
-private fun TabBar(current: Tab, errors: Int, onSelect: (Tab) -> Unit) {
+private fun FloatingTabBar(current: Tab, errors: Int, avatarUrl: String?, modifier: Modifier, onSelect: (Tab) -> Unit) {
     val dc = Dc.c
-    Column(Modifier.fillMaxWidth().background(dc.bgSecondaryAlt)) {
-        HorizontalDivider(color = dc.divider)
-        Row(Modifier.fillMaxWidth().height(60.dp)) {
-            for (tab in Tab.entries) {
-                val selected = tab == current
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().combinedClickable(onClick = { onSelect(tab) }),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+    val shape = RoundedCornerShape(30.dp)
+    Row(
+        modifier
+            .shadow(18.dp, shape, ambientColor = androidx.compose.ui.graphics.Color.Black, spotColor = androidx.compose.ui.graphics.Color.Black)
+            .clip(shape)
+            .background(dc.solid(dc.bgFloating).copy(alpha = 0.94f))
+            .border(1.dp, dc.border, shape)
+            .padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (tab in Tab.entries) {
+            val selected = tab == current
+            val bg by androidx.compose.animation.animateColorAsState(if (selected) dc.brand else androidx.compose.ui.graphics.Color.Transparent, label = "tabBg")
+            val fg = if (selected) androidx.compose.ui.graphics.Color.White else dc.interactive
+            // the error count sits on the right rounded edge of the tab's capsule
+            Box {
+            Row(
+                Modifier
+                    .clip(CircleShape)
+                    .background(bg)
+                    .clickable { onSelect(tab) }
+                    .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 600f))
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = if (selected) 18.dp else 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (tab == Tab.YOU && avatarUrl != null) {
+                    coil.compose.AsyncImage(
+                        avatarUrl, tab.label,
+                        Modifier.size(28.dp).clip(CircleShape)
+                            .border(2.dp, if (selected) androidx.compose.ui.graphics.Color.White else dc.interactive.copy(alpha = 0.5f), CircleShape),
+                    )
+                } else {
+                    Icon(if (selected) tab.selectedIcon else tab.icon, tab.label, tint = fg, modifier = Modifier.size(26.dp))
+                }
+                if (selected) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(tab.label, color = fg, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+            if (tab == Tab.EDITOR && errors > 0) {
+                // a true circle: fixed size, text centred without font padding
+                Box(
+                    Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp)
+                        .size(if (errors > 9) 22.dp else 18.dp).clip(CircleShape).background(dc.danger),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box {
-                        Icon(tab.icon, tab.label, tint = if (selected) dc.header else dc.interactive.copy(alpha = 0.75f), modifier = Modifier.size(26.dp))
-                        if (tab == Tab.EDITOR && errors > 0) {
-                            Box(
-                                Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-4).dp)
-                                    .clip(CircleShape).background(dc.danger).padding(horizontal = 5.dp, vertical = 1.dp),
-                            ) { Text("$errors", color = androidx.compose.ui.graphics.Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-                        }
-                    }
-                    Spacer(Modifier.height(2.dp))
                     Text(
-                        tab.label, fontSize = 11.sp, maxLines = 1,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) dc.header else dc.muted,
+                        if (errors > 99) "99" else "$errors",
+                        color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold,
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontSize = 11.sp, lineHeight = 11.sp,
+                            platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                                androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                                androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
+                            ),
+                        ),
                     )
                 }
+            }
             }
         }
     }
@@ -342,7 +418,8 @@ private fun PreviewBubble(onOpen: () -> Unit) {
         // side: 1 = right, -1 = left ; docked = tucked into that edge
         var side by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(1) }
         var docked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-        var yFrac by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0.72f) }
+        // bottom right by default, clear of the writing tools (top right of the fields)
+        var yFrac by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(1f) }
         val restX = if (side > 0) w - size - margin else margin
         val x = remember { androidx.compose.animation.core.Animatable(restX) }
         val y = remember { androidx.compose.animation.core.Animatable(yFrac * (h - size)) }

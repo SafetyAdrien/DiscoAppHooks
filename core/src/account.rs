@@ -80,7 +80,7 @@ fn enc(s: &str) -> String {
 /// requires for apps that come back through a link like discoapphooks://.
 pub fn authorize_url(client_id: &str, pkce: &Pkce) -> String {
     format!(
-        "https://discord.com/oauth2/authorize?client_id={client_id}&response_type=code&redirect_uri={}&scope=identify%20guilds&code_challenge={}&code_challenge_method=S256&state={}&prompt=consent",
+        "https://discord.com/oauth2/authorize?client_id={client_id}&response_type=code&redirect_uri={}&scope=identify%20guilds%20guilds.members.read&code_challenge={}&code_challenge_method=S256&state={}&prompt=consent",
         enc(REDIRECT_URI),
         pkce.challenge,
         pkce.state,
@@ -200,13 +200,93 @@ pub fn parse_account(me: &Value) -> Result<DiscordAccount> {
             .map(|h| format!("https://cdn.discordapp.com/banners/{id}/{h}.{}?size=600", if h.starts_with("a_") { "gif" } else { "png" })),
         accent_color: get_u64(me, "accent_color").map(|c| c as u32),
         nitro: nitro.map(String::from),
-        badges: badges(get_u64(me, "public_flags").unwrap_or(0), nitro.is_some()),
+        // `flags` (the account's own view) includes every public badge bit too
+        badges: badges(get_u64(me, "flags").unwrap_or(0) | get_u64(me, "public_flags").unwrap_or(0), nitro.is_some()),
         created_ms: id.parse::<u64>().map(|v| ((v >> 22) + 1_420_070_400_000) as i64).unwrap_or(0),
     })
 }
 
 pub fn fetch_account(token: &str) -> Result<DiscordAccount> {
     parse_account(&get(token, "/users/@me")?)
+}
+
+/// Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Milliseconds of an ISO 8601 UTC timestamp ("2024-03-01T18:22:05.123+00:00").
+pub fn iso_ms(s: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let days = days_from_civil(n(0..4)?, n(5..7)?, n(8..10)?);
+    Some(((days * 24 + n(11..13)?) * 60 + n(14..16)?) * 60_000 + n(17..19)? * 1000)
+}
+
+/// Discord's "Server Booster" badge for a boost that started at `since_ms`
+/// (the gem grows with the boosting time: 1, 2, 3, 6, 9, 12, 15, 18, 24 months).
+pub fn boost_badge(since_ms: i64, now_ms: i64) -> AccountBadge {
+    const LEVELS: &[(i64, &str)] = &[
+        (0, "51040c70d4f20a921ad6674ff86fc95c"),
+        (2, "0e4080d1d333bc7ad29ef6528b6f2fb7"),
+        (3, "72bed924410c304dbe3d00a6e593ff59"),
+        (6, "df199d2050d3ed4ebf84d64ae83989f8"),
+        (9, "996b3e870e8a22ce519b3a50e6bdd52f"),
+        (12, "991c9f39ee33d7537d9f408c3e53141e"),
+        (15, "cb3ae83c15e970e8f3d410bc62cb8b99"),
+        (18, "7142225d31238f6387d9f09efaa02759"),
+        (24, "ec92202290b48d0879b7413d2dde3bab"),
+    ];
+    // whole months boosted, by calendar date
+    let civil = |ms: i64| {
+        let days = ms.div_euclid(86_400_000);
+        // inverse of days_from_civil
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (yoe + era * 400 + i64::from(m <= 2), m, d)
+    };
+    let (y1, m1, d1) = civil(since_ms);
+    let (y2, m2, d2) = civil(now_ms);
+    let months = ((y2 - y1) * 12 + (m2 - m1) - i64::from(d2 < d1)).max(0);
+    let icon = LEVELS.iter().rev().find(|(min, _)| months >= *min).map(|l| l.1).unwrap_or(LEVELS[0].1);
+    let date = format!("{d1:02}/{m1:02}/{y1}");
+    AccountBadge {
+        id: "guild_booster".into(),
+        label: format!("Booste un serveur depuis le {date}"),
+        icon_url: format!("https://cdn.discordapp.com/badge-icons/{icon}.png"),
+    }
+}
+
+/// Earliest boost among the user's servers (needs the
+/// `guilds.members.read` scope: older logins return None until they sign
+/// in again). One request per server, rate limits are waited out.
+pub fn fetch_boost_since(token: &str, guild_ids: &[String]) -> Result<Option<i64>> {
+    let mut earliest: Option<i64> = None;
+    for id in guild_ids {
+        match get(token, &format!("/users/@me/guilds/{id}/member")) {
+            Ok(m) => {
+                if let Some(ms) = get_str(&m, "premium_since").and_then(iso_ms) {
+                    earliest = Some(earliest.map_or(ms, |e| e.min(ms)));
+                }
+            }
+            // scope not granted (login made before this version): no way to know
+            Err(CoreError::Discord(m)) if m.contains("401") || m.contains("403") || m.contains("expirée") || m.contains("Missing Access") => {
+                return Ok(None)
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(earliest)
 }
 
 pub fn fetch_guilds(token: &str) -> Result<Vec<AccountGuild>> {
@@ -233,6 +313,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn boost_levels_and_dates() {
+        let d = |s: &str| iso_ms(s).unwrap();
+        assert_eq!(d("1970-01-02T00:00:00+00:00"), 86_400_000);
+        assert_eq!(d("2024-03-01T18:22:05.123000+00:00"), 1_709_317_325_000);
+        let b = boost_badge(d("2024-03-01T00:00:00+00:00"), d("2024-03-20T00:00:00+00:00"));
+        assert!(b.icon_url.contains("51040c70d4f20a921ad6674ff86fc95c"));
+        assert!(b.label.contains("01/03/2024"));
+        let b = boost_badge(d("2024-03-01T00:00:00+00:00"), d("2024-09-01T00:00:00+00:00"));
+        assert!(b.icon_url.contains("df199d2050d3ed4ebf84d64ae83989f8")); // 6 months
+        let b = boost_badge(d("2024-03-15T00:00:00+00:00"), d("2024-09-14T00:00:00+00:00"));
+        assert!(b.icon_url.contains("72bed924410c304dbe3d00a6e593ff59")); // 5 months, 30 days → 3-month gem
+        let b = boost_badge(d("2020-01-01T00:00:00+00:00"), d("2026-01-01T00:00:00+00:00"));
+        assert!(b.icon_url.contains("ec92202290b48d0879b7413d2dde3bab"));
+    }
+
+    #[test]
     fn pkce_and_redirect() {
         // RFC 7636, appendix B
         assert_eq!(challenge_of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
@@ -241,6 +337,7 @@ mod tests {
         let url = authorize_url("42", &p);
         assert!(url.contains("response_type=code"));
         assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("guilds.members.read"));
         assert!(url.contains("redirect_uri=discoapphooks%3A%2F%2Foauth"));
         let (code, state) = parse_redirect("discoapphooks://oauth?code=XyZ&state=abc").unwrap();
         assert_eq!((code.as_str(), state.as_str()), ("XyZ", "abc"));

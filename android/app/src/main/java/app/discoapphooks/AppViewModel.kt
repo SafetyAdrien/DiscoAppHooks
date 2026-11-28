@@ -87,6 +87,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val freshMessages = mutableMapOf<String, String>()
 
+    /**
+     * Same for elements just added (text, field, button, poll…): they start
+     * empty, so their errors wait until the user touches them.
+     * Path → element JSON when added. (Declared before the init below.)
+     */
+    private val freshItems = mutableMapOf<String, String>()
+
     /** Issues shown in the editor (fresh messages excluded). */
     var shownIssues: List<Issue> by mutableStateOf(emptyList()); private set
 
@@ -109,10 +116,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (schedule) scheduleFlush()
     }
 
+    private fun markFresh(path: String) {
+        doc.at(path)?.let { freshItems[path] = it.toString() }
+        refilterIssues()
+    }
+
     private fun refilterIssues() {
         val msgs = doc.arr("messages")
         freshMessages.entries.removeAll { (k, data) -> msgs.firstOrNull { it.key == k }?.child("data")?.toString() != data }
-        val hidden = msgs.mapIndexedNotNull { i, m -> if (m.key in freshMessages) "/messages/$i" else null }
+        freshItems.entries.removeAll { (path, json) -> doc.at(path)?.toString() != json }
+        val hidden = msgs.mapIndexedNotNull { i, m -> if (m.key in freshMessages) "/messages/$i" else null } + freshItems.keys
         shownIssues = if (hidden.isEmpty()) snapshot.issues
         else snapshot.issues.filter { iss -> hidden.none { iss.path == it || iss.path.startsWith("$it/") } }
         issues = shownIssues.groupBy { it.path }
@@ -148,12 +161,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setText(path: String, text: String) = edit { setText(path, text) }
+    /** Webhook profile (`username` / `avatar_url`) of every message at once. */
+    fun setProfile(key: String, text: String) = edit { setProfileAll(key, text) }
     fun setJson(path: String, json: String) = edit { setJson(path, json) }
     fun setBool(path: String, b: Boolean) = setJson(path, b.toString())
     fun setNumber(path: String, n: Long?) = if (n == null) remove(path) else setJson(path, n.toString())
     fun setObject(path: String, o: JsonObject) = setJson(path, o.toString())
     fun remove(path: String) = edit { remove(path) }
-    fun insertTemplate(arrayPath: String, kind: String, index: Long = -1) = edit { insertTemplate(arrayPath, index, kind) }
+    fun insertTemplate(arrayPath: String, kind: String, index: Long = -1): Boolean {
+        if (!edit { insertTemplate(arrayPath, index, kind) }) return false
+        val size = (doc.at(arrayPath) as? kotlinx.serialization.json.JsonArray)?.size ?: return true
+        markFresh("$arrayPath/${if (index < 0 || index >= size) size - 1 else index}")
+        return true
+    }
+
+    /** Replaces the value at [path] with a blank template (e.g. a section's accessory). */
+    fun setTemplate(path: String, kind: String) {
+        if (setJsonOk(path, uniffi.discohook_core.templateJson(kind))) markFresh(path)
+    }
+    private fun setJsonOk(path: String, json: String) = edit { setJson(path, json) }
     fun insertJson(arrayPath: String, json: String, index: Long = -1) = edit { insertJson(arrayPath, index, json) }
     fun move(arrayPath: String, from: Int, to: Int) = edit { moveItem(arrayPath, from.toUInt(), to.toUInt()) }
     fun duplicate(itemPath: String) = edit { duplicate(itemPath) }
@@ -380,6 +406,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun attachFile(messageIndex: Int, f: ImportedFile, anchor: String?) =
         edit { addFileAt(messageIndex.toUInt(), f.path, f.name, f.mime, f.size.toULong(), anchor) }
 
+    /**
+     * Imports picked images / files into message [messageIndex] and uses
+     * them at [target] (embed image → gallery for several, thumbnail, icon,
+     * media gallery list, file component). One undo step.
+     */
+    fun importMedia(messageIndex: Int, uris: List<Uri>, target: String) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val picked = mutableListOf<ImportedFile>()
+            for (uri in uris) {
+                val copied = runCatching { copyIntoApp(uri) }
+                val f = copied.getOrNull()
+                if (f == null) { toast("Lecture impossible : ${copied.exceptionOrNull()?.message}"); continue }
+                val check = uploadCheck(f.size, 0)
+                if (check.ok) picked += f else { File(f.path).parentFile?.deleteRecursively(); toast("${f.name} : ${check.message}") }
+            }
+            if (picked.isEmpty()) return@launch
+            val before = messages.getOrNull(messageIndex)?.child("data")?.arr("_files")?.size ?: 0
+            val ok = edit {
+                attachMedia(
+                    messageIndex.toUInt(),
+                    picked.map { uniffi.discohook_core.MediaFile(it.path, it.name, it.mime, it.size.toULong()) },
+                    target,
+                )
+            }
+            val used = if (ok) (messages.getOrNull(messageIndex)?.child("data")?.arr("_files")?.size ?: 0) - before else 0
+            // copies that didn't fit (gallery full, 10 files max…)
+            picked.drop(used.coerceAtLeast(0)).forEach { File(it.path).parentFile?.deleteRecursively() }
+            if (ok && used < picked.size) toast("$used sur ${picked.size} ajouté(s) : plus de place ici")
+            else if (ok && used > 1) toast("$used médias ajoutés")
+        }
+    }
+
     fun reorder(arrayPath: String, keys: List<String>) = edit { reorder(arrayPath, keys) }
 
     // ── colours ─────────────────────────────────────────────────────────
@@ -469,9 +528,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val a = withContext(Dispatchers.IO) { runCatching { engine.account() } }
             val g = withContext(Dispatchers.IO) { runCatching { engine.accountGuilds() } }
             accountLoading = false
-            a.onSuccess { account = it; accountError = null }.onFailure { accountError = it.message }
+            a.onSuccess { account = it?.let(::withBoost); accountError = null }.onFailure { accountError = it.message }
             g.onSuccess { accountGuilds = it }
+            // Server Booster badge: one request per server, in the background
+            val ids = g.getOrNull()?.map { it.id } ?: return@launch
+            val badge = withContext(Dispatchers.IO) { runCatching { engine.accountBoostBadge(ids) }.getOrNull() } ?: return@launch
+            boostBadge = badge
+            account?.let { account = withBoost(it) }
         }
+    }
+
+    /** Last known "Server Booster" badge (not part of /users/@me). */
+    private var boostBadge: uniffi.discohook_core.AccountBadge? = null
+
+    private fun withBoost(a: uniffi.discohook_core.DiscordAccount): uniffi.discohook_core.DiscordAccount {
+        val b = boostBadge ?: return a
+        return a.copy(badges = a.badges.filter { it.id != b.id } + b)
     }
 
     /** Discord's login page for the given application, or null (error toasted). */
@@ -486,7 +558,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun logoutAccount() {
         runCatching { engine.accountLogout() }
-        account = null; accountGuilds = null
+        account = null; accountGuilds = null; boostBadge = null
     }
 
     fun setBotNote(text: String) = updateSettings { it.copy(botNote = text.ifBlank { null }) }

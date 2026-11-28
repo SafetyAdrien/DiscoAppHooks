@@ -224,6 +224,32 @@ fn presence_json(p: &PresenceConfig) -> Value {
     json!({ "since": null, "activities": activities, "status": status, "afk": false })
 }
 
+/// Ends the session for good, so Discord shows the bot offline at once.
+/// A close without code (or a dropped socket) only looks like a network
+/// blip: Discord keeps the session open for a resume and the bot stays
+/// "online" until it times out. Going invisible then closing with 1000
+/// (normal closure) invalidates the session right away.
+fn close_session(ws: &mut WebSocket<Tls>, identified: bool) {
+    if identified {
+        let _ = send(ws, json!({ "op": 3, "d": { "since": null, "activities": [], "status": "invisible", "afk": false } }));
+    }
+    let _ = ws.close(Some(tungstenite::protocol::CloseFrame {
+        code: tungstenite::protocol::frame::coding::CloseCode::Normal,
+        reason: "".into(),
+    }));
+    // finish the closing handshake (Discord answers with its own close frame)
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        match ws.read() {
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                let _ = ws.flush();
+            }
+            Err(_) => break, // closed
+        }
+    }
+}
+
 fn connect(
     shared: &Arc<Shared>,
     token: &str,
@@ -238,8 +264,7 @@ fn connect(
     let mut acked = true;
     loop {
         if shared.stopped() {
-            let _ = ws.close(None);
-            let _ = ws.flush();
+            close_session(&mut ws, session.id.is_some());
             return Ok(Next::Stop);
         }
         // custom status changed in the app

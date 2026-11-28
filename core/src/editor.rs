@@ -45,7 +45,7 @@ fn index_of(token: &str, len: usize, allow_end: bool) -> Result<usize> {
 }
 
 /// Walks to `tokens`, creating missing intermediate objects.
-fn walk_create<'a>(mut cur: &'a mut Value, tokens: &[String]) -> Result<&'a mut Value> {
+pub(crate) fn walk_create<'a>(mut cur: &'a mut Value, tokens: &[String]) -> Result<&'a mut Value> {
     for t in tokens {
         cur = match cur {
             Value::Object(map) => map.entry(t.clone()).or_insert_with(|| Value::Object(Map::new())),
@@ -305,6 +305,12 @@ impl Editor {
     /// Applies an arbitrary transformation as a single undo step.
     pub fn transform(&mut self, f: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
         self.mutate(None, f)
+    }
+
+    /// Like [`transform`](Self::transform) for typing: consecutive edits with
+    /// the same `key` make a single undo step, like [`set_text`](Self::set_text).
+    pub fn transform_typing(&mut self, key: &str, f: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+        self.mutate(Some(key), f)
     }
 
     /// Replaces the whole document (import, backup load…), undoable.

@@ -405,6 +405,216 @@ fn push_merged(nodes: &mut Vec<Value>, node: Value) {
     nodes.push(node);
 }
 
+
+// ── live highlighting (inputs) ──────────────────────────────────────────
+
+/// A styled range of the *source* text, so an input can show the real
+/// rendering while keeping the markers visible (like Discord's composer).
+/// Offsets are UTF-16 code units (what Android text uses).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MdSpan {
+    pub start: u32,
+    pub end: u32,
+    /// mk (marker), b, i, u, s, spoiler, code, pre, h1, h2, h3, sub, quote,
+    /// list, link, mention, emoji, time
+    pub kind: String,
+}
+
+re!(HL_QUOTE_ALL, r"^ *>>> +");
+re!(HL_QUOTE_LINE, r"^ *> +");
+re!(HL_LIST, r"^ *(?:[*-]|\d+\.) +(?=\S)");
+
+struct Hl<'a> {
+    full: &'a str,
+    f: Features,
+    out: Vec<(usize, usize, &'static str)>,
+}
+
+impl Hl<'_> {
+    fn push(&mut self, s: usize, e: usize, k: &'static str) {
+        if e > s {
+            self.out.push((s, e, k));
+        }
+    }
+
+    /// `full[start..end]`: line rules (headings, quotes, lists…) when `lines`.
+    fn run(&mut self, start: usize, end: usize, lines: bool) {
+        let mut pos = start;
+        while pos < end {
+            if lines && (pos == 0 || self.full.as_bytes()[pos - 1] == b'\n') {
+                let n = self.line(pos, end);
+                if n > 0 {
+                    pos += n;
+                    continue;
+                }
+            }
+            pos += self.inline(pos, end).max(1);
+            while pos < end && !self.full.is_char_boundary(pos) {
+                pos += 1;
+            }
+        }
+    }
+
+    /// Start of a line: quote prefix, then heading / subtext / list bullet.
+    fn line(&mut self, pos: usize, end: usize) -> usize {
+        let src = &self.full[pos..end];
+        let mut p = 0;
+        if let Some(m) = HL_QUOTE_ALL.find(src).ok().flatten().or_else(|| HL_QUOTE_LINE.find(src).ok().flatten()) {
+            self.push(pos, pos + m.end(), "quote");
+            p = m.end();
+        }
+        let rest = &src[p..];
+        let at = pos + p;
+        if let Some(c) = caps(&HEADING, rest) {
+            let (hashes, content) = (c.get(1).unwrap(), c.get(2).unwrap());
+            self.push(at, at + content.start(), "mk");
+            self.push(at + content.start(), at + content.end(), ["h1", "h2", "h3"][hashes.as_str().len().clamp(1, 3) - 1]);
+            self.run(at + content.start(), at + content.end(), false);
+            return p + content.end();
+        }
+        if let Some(c) = caps(&FOOTING, rest) {
+            let content = c.get(1).unwrap();
+            self.push(at, at + content.start(), "mk");
+            self.push(at + content.start(), at + content.end(), "sub");
+            self.run(at + content.start(), at + content.end(), false);
+            return p + content.end();
+        }
+        if let Some(m) = HL_LIST.find(rest).ok().flatten() {
+            self.push(at, at + m.end(), "list");
+            return p + m.end();
+        }
+        p
+    }
+
+    /// `**x**` and co: markers dimmed, content styled and highlighted inside.
+    fn wrap(&mut self, re: &Regex, kind: &'static str, pos: usize, src: &str, groups: &[usize]) -> Option<usize> {
+        let c = caps(re, src)?;
+        let inner = groups.iter().find_map(|&g| c.get(g).filter(|m| !m.as_str().is_empty()))?;
+        let whole = c.get(0)?;
+        self.push(pos, pos + inner.start(), "mk");
+        self.push(pos + inner.end(), pos + whole.end(), "mk");
+        self.push(pos + inner.start(), pos + inner.end(), kind);
+        self.run(pos + inner.start(), pos + inner.end(), false);
+        Some(whole.end())
+    }
+
+    fn whole(&mut self, re: &Regex, kind: &'static str, pos: usize, src: &str) -> Option<usize> {
+        let m = re.find(src).ok().flatten()?;
+        self.push(pos, pos + m.end(), kind);
+        Some(m.end())
+    }
+
+    /// One inline token at `pos`, in the parser's rule order. Returns its length.
+    fn inline(&mut self, pos: usize, end: usize) -> usize {
+        let src = &self.full[pos..end];
+        let full = self.f == Features::Full;
+        if full {
+            if let Some(c) = caps(&CODE_BLOCK, src) {
+                let m = c.get(0).unwrap();
+                self.push(pos, pos + m.end(), "pre");
+                let body = c.get(2).map_or(pos + 3, |g| pos + g.start());
+                self.push(pos, body, "mk"); // ``` and the language
+                self.push(pos + m.end() - 3, pos + m.end(), "mk");
+                return m.end();
+            }
+        }
+        if let Some(c) = caps(&INLINE_CODE, src) {
+            let (m, ticks) = (c.get(0).unwrap(), c.get(1).unwrap().as_str().len());
+            self.push(pos, pos + ticks, "mk");
+            self.push(pos + ticks, pos + m.end() - ticks, "code");
+            self.push(pos + m.end() - ticks, pos + m.end(), "mk");
+            return m.end();
+        }
+        if let Some(c) = caps(&ESCAPE, src) {
+            self.push(pos, pos + 1, "mk");
+            return c.get(0).unwrap().end();
+        }
+        if let Some(c) = caps(&ANGLE_LINK, src) {
+            if group(&c, 1).and_then(parse_url).is_some() {
+                let n = c.get(0).unwrap().end();
+                self.push(pos, pos + n, "link");
+                return n;
+            }
+        }
+        if let Some(url) = auto_link_capture(src) {
+            self.push(pos, pos + url.len(), "link");
+            return url.len();
+        }
+        if full {
+            if let Some(c) = caps(&MASKED_LINK, src) {
+                let whole = c.get(0).unwrap();
+                let label = c.get(1).map(|m| m.as_str()).unwrap_or("");
+                let ok = !label.trim().is_empty()
+                    && url::Url::parse(label).is_err()
+                    && !INVITE_RESOLVABLE.is_match(label).unwrap_or(false)
+                    && group(&c, 2).and_then(parse_url).is_some();
+                if ok {
+                    let l = c.get(1).unwrap();
+                    self.push(pos, pos + l.start(), "mk");
+                    self.push(pos + l.start(), pos + l.end(), "link");
+                    self.run(pos + l.start(), pos + l.end(), false);
+                    self.push(pos + l.end(), pos + whole.end(), "mk");
+                    return whole.end();
+                }
+            }
+        }
+        for (re, kind, groups) in [
+            (&*EMPHASIS, "i", &[2usize, 1][..]),
+            (&*STRONG, "b", &[1][..]),
+            (&*UNDERLINE, "u", &[1][..]),
+            (&*STRIKE, "s", &[1][..]),
+            (&*SPOILER, "spoiler", &[1][..]),
+        ] {
+            if let Some(n) = self.wrap(re, kind, pos, src, groups) {
+                return n;
+            }
+        }
+        if let Some(c) = caps(&TIMESTAMP, src) {
+            if group(&c, 1).and_then(|t| t.parse::<i64>().ok()).is_some_and(|t| t.unsigned_abs() <= 8_640_000_000_000) {
+                let n = c.get(0).unwrap().end();
+                self.push(pos, pos + n, "time");
+                return n;
+            }
+        }
+        let mentions: &[&Regex] = if full {
+            &[&GLOBAL_MENTION, &GUILD_SECTION, &CHANNEL_MENTION, &MEMBER_MENTION, &ROLE_MENTION, &COMMAND_MENTION]
+        } else {
+            &[&CHANNEL_MENTION]
+        };
+        for re in mentions {
+            if let Some(n) = self.whole(re, "mention", pos, src) {
+                return n;
+            }
+        }
+        if let Some(n) = self.whole(&CUSTOM_EMOJI, "emoji", pos, src) {
+            return n;
+        }
+        // plain text (same run splitting as the parser)
+        text(src, &mut State { completed: String::new(), in_quote: false, list_depth: 0, parse_paragraphs: false }, self.f)
+            .map_or(1, |(n, _)| n)
+    }
+}
+
+/// Styled ranges of `content` for live rendering in an input.
+pub fn highlight(content: &str, features: Features) -> Vec<MdSpan> {
+    let mut hl = Hl { full: content, f: features, out: vec![] };
+    hl.run(0, content.len(), features == Features::Full);
+    // byte offset → UTF-16 offset
+    let mut u16_at = vec![0u32; content.len() + 1];
+    let mut acc = 0u32;
+    for (i, ch) in content.char_indices() {
+        for b in 0..ch.len_utf8() {
+            u16_at[i + b] = acc;
+        }
+        acc += ch.len_utf16() as u32;
+    }
+    u16_at[content.len()] = acc;
+    hl.out
+        .into_iter()
+        .map(|(s, e, k)| MdSpan { start: u16_at[s], end: u16_at[e.min(content.len())], kind: k.into() })
+        .collect()
+}
+
 pub fn parse(content: &str, features: Features) -> Vec<Value> {
     let mut st = State { completed: String::new(), in_quote: false, list_depth: 0, parse_paragraphs: false };
     parse_inner(content.trim(), &mut st, features)
@@ -446,6 +656,36 @@ fn is_emoji_char(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    fn hl(s: &str, f: Features) -> Vec<(u32, u32, String)> {
+        highlight(s, f).into_iter().map(|m| (m.start, m.end, m.kind)).collect()
+    }
+
+    #[test]
+    fn highlight_keeps_markers_and_styles_content() {
+        let h = hl("**gras** et *ital*", Features::Full);
+        assert!(h.contains(&(0, 2, "mk".into())));
+        assert!(h.contains(&(2, 6, "b".into())));
+        assert!(h.contains(&(6, 8, "mk".into())));
+        assert!(h.contains(&(13, 17, "i".into())));
+        // headings, subtext, quotes, lists only in full markdown
+        let h = hl("# Titre\n-# petit\n> cité\n- item", Features::Full);
+        assert!(h.contains(&(2, 7, "h1".into())));
+        assert!(h.contains(&(11, 16, "sub".into())));
+        assert!(h.iter().any(|(s, _, k)| *s == 17 && k == "quote"));
+        assert!(h.iter().any(|(_, _, k)| k == "list"));
+        let h = hl("# Titre <@123>", Features::Title);
+        assert!(h.iter().all(|(_, _, k)| k != "h1" && k != "mention"));
+        // UTF-16 offsets after an emoji (2 units)
+        let h = hl("👋 **a**", Features::Full);
+        assert!(h.contains(&(5, 6, "b".into())));
+        // links, code, mentions
+        let h = hl("`x` [lien](https://a.b) <@123> <t:1700000000:R>", Features::Full);
+        assert!(h.contains(&(1, 2, "code".into())));
+        assert!(h.iter().any(|(_, _, k)| k == "link"));
+        assert!(h.iter().any(|(_, _, k)| k == "mention"));
+        assert!(h.iter().any(|(_, _, k)| k == "time"));
+    }
     use super::*;
 
     fn p(s: &str) -> Value {

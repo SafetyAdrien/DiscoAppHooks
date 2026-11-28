@@ -159,7 +159,7 @@ fun PollBox(vm: AppViewModel, key: String, d: String, data: JsonObject) {
         if (poll == null) {
             Hint("Les membres votent directement dans le salon, comme un sondage créé dans Discord. Il ne peut plus être modifié une fois envoyé.")
             DButton(
-                "Ajouter un sondage", { vm.setJson(p, uniffi.discohook_core.templateJson("poll")) },
+                "Ajouter un sondage", { vm.setTemplate(p, "poll") },
                 icon = Icons.Rounded.Poll, kind = BtnKind.SECONDARY, modifier = Modifier.fillMaxWidth(),
             )
             return@DBox
@@ -234,7 +234,7 @@ fun ModalSection(vm: AppViewModel, p: String, b: JsonObject) {
         if (modal == null) {
             Hint("Au clic sur ce bouton, ton bot peut ouvrir un formulaire : champs de texte, paragraphes, menus déroulants. Conçois-le ici, vois son rendu réel, puis donne son JSON à ton bot.")
             DButton(
-                "Créer un modal", { vm.setJson(mp, uniffi.discohook_core.templateJson("modal")) },
+                "Créer un modal", { vm.setTemplate(mp, "modal") },
                 icon = Icons.Rounded.DynamicForm, kind = BtnKind.SECONDARY, modifier = Modifier.fillMaxWidth(),
             )
             return@DBox
@@ -290,7 +290,7 @@ private fun ModalItemEditor(vm: AppViewModel, ip: String, i: Int, item: JsonObje
         },
     ) {
         if (type == CT.TEXT_DISPLAY) {
-            PathField(vm, "$ip/content", item.str("content"), "Texte", singleLine = false, minLines = 2, maxLength = 4000)
+            PathField(vm, "$ip/content", item.str("content"), "Texte", singleLine = false, minLines = 2, maxLength = 4000, markdown = MdLevel.FULL)
             return@DBox
         }
         PathField(vm, "$ip/label", item.str("label"), "Libellé", maxLength = 45)

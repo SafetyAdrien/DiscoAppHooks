@@ -29,6 +29,20 @@ fun JsonElement?.bool(key: String): Boolean? = ((this as? JsonObject)?.get(key) 
 fun JsonElement?.arr(key: String): List<JsonObject> =
     ((this as? JsonObject)?.get(key) as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
 
+/** Value at a JSON Pointer ("/messages/0/data/embeds/1"), or null. */
+fun JsonElement?.at(pointer: String): JsonElement? {
+    var cur: JsonElement? = this
+    for (raw in pointer.split('/').drop(1)) {
+        val seg = raw.replace("~1", "/").replace("~0", "~")
+        cur = when (cur) {
+            is JsonObject -> cur[seg]
+            is JsonArray -> seg.toIntOrNull()?.let { cur.getOrNull(it) }
+            else -> null
+        } ?: return null
+    }
+    return cur
+}
+
 /** Stable editor key (`_key`, or `_id` for messages). */
 val JsonObject.key: String get() = str("_key") ?: str("_id") ?: hashCode().toString()
 

@@ -144,8 +144,151 @@ pub fn add_file_at(
     Ok(name)
 }
 
+
+/// A picked file, already copied into the app.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MediaFile {
+    pub path: String,
+    pub filename: String,
+    pub content_type: String,
+    pub size: u64,
+}
+
+/// Link given to an embed that becomes a gallery without a URL of its own
+/// (Discord only merges the images of embeds sharing the same `url`).
+const GALLERY_URL: &str = "https://github.com/SafetyAdrien/DiscoAppHooks";
+/// Images in one embed gallery (the parent and up to 3 more), as Discohook.
+const GALLERY_MAX: usize = 4;
+
+/// Attaches `files` to message `message_index` and uses them at `target`
+/// (a JSON pointer inside that message's data):
+/// - `…/embeds/N/image/url` → the embed image; extra images become a
+///   gallery (new embeds right after, sharing the embed's URL, 4 images max);
+/// - `…/items` (a media gallery's list) → one gallery item per file;
+/// - any other string (thumbnail, icons, file component…) → the first file.
+///
+/// Returns how many files were used.
+pub fn attach_media(doc: &mut Value, message_index: usize, files: &[MediaFile], target: &str) -> Result<usize> {
+    if files.is_empty() {
+        return Ok(0);
+    }
+    let base = format!("/messages/{message_index}/data");
+    let rel = target
+        .strip_prefix(&base)
+        .filter(|r| r.starts_with('/'))
+        .ok_or_else(|| CoreError::Invalid("Emplacement de média invalide".into()))?
+        .to_string();
+    let tokens = parse_pointer(&rel)?;
+
+    // how many files the target can take
+    let gallery_items = rel.ends_with("/items");
+    let embed_image = tokens.len() == 4 && tokens[0] == "embeds" && tokens[2] == "image" && tokens[3] == "url";
+    let data = doc.pointer(&base).ok_or_else(|| CoreError::Invalid("Message introuvable".into()))?;
+    let room = if gallery_items {
+        let used = data.pointer(&rel).and_then(Value::as_array).map_or(0, Vec::len);
+        crate::validate::limits::GALLERY_ITEMS.saturating_sub(used)
+    } else if embed_image {
+        let n: usize = tokens[1].parse().map_err(|_| CoreError::Invalid("Embed introuvable".into()))?;
+        let embeds = get_arr(data, "embeds");
+        let url = embeds.get(n).and_then(|e| get_str(e, "url")).filter(|u| !u.is_empty());
+        let in_gallery = url.map_or(1, |u| embeds.iter().filter(|e| get_str(e, "url") == Some(u)).count());
+        let free_embeds = crate::validate::limits::EMBEDS.saturating_sub(embeds.len());
+        1 + (GALLERY_MAX.saturating_sub(in_gallery.max(1))).min(free_embeds)
+    } else {
+        1
+    };
+    let files_room = crate::validate::limits::ATTACHMENTS.saturating_sub(get_arr(data, "_files").len() + get_arr(data, "attachments").len());
+    let take = files.len().min(room).min(files_room);
+    if take == 0 {
+        return Err(CoreError::Invalid(if files_room == 0 {
+            format!("Maximum {} fichiers par message", crate::validate::limits::ATTACHMENTS)
+        } else {
+            "Plus de place pour un média ici".into()
+        }));
+    }
+
+    let mut urls = Vec::with_capacity(take);
+    for f in &files[..take] {
+        let name = add_file_at(doc, message_index, &f.path, &f.filename, &f.content_type, f.size, None)?;
+        urls.push(format!("attachment://{name}"));
+    }
+    let data = doc.pointer_mut(&base).ok_or_else(|| CoreError::Invalid("Message introuvable".into()))?;
+
+    if gallery_items {
+        let list = data.pointer_mut(&rel).and_then(Value::as_array_mut).ok_or_else(|| CoreError::Invalid("Galerie introuvable".into()))?;
+        list.extend(urls.iter().map(|u| json!({ "media": { "url": u } })));
+        return Ok(take);
+    }
+    if embed_image {
+        let n: usize = tokens[1].parse().unwrap_or(0);
+        let embeds = data.get_mut("embeds").and_then(Value::as_array_mut).ok_or_else(|| CoreError::Invalid("Embed introuvable".into()))?;
+        let embed = embeds.get_mut(n).ok_or_else(|| CoreError::Invalid("Embed introuvable".into()))?;
+        embed["image"] = json!({ "url": urls[0] });
+        if urls.len() > 1 {
+            let url = match get_str(embed, "url").filter(|u| !u.is_empty()) {
+                Some(u) => u.to_string(),
+                None => {
+                    let u = format!("{GALLERY_URL}#gallery-{}", crate::util::random_key(8).to_lowercase());
+                    embed["url"] = json!(u);
+                    u
+                }
+            };
+            // after the embeds already in this gallery
+            let mut at = n + 1;
+            while at < embeds.len() && get_str(&embeds[at], "url") == Some(url.as_str()) {
+                at += 1;
+            }
+            for (k, u) in urls[1..].iter().enumerate() {
+                embeds.insert(at + k, json!({ "url": url, "image": { "url": u } }));
+            }
+        }
+        return Ok(take);
+    }
+    // a single slot (created if missing, like typing in the field would)
+    let (last, parent) = tokens.split_last().ok_or_else(|| CoreError::Invalid("Champ introuvable".into()))?;
+    match crate::editor::walk_create(data, parent)? {
+        Value::Object(map) => {
+            map.insert(last.clone(), json!(urls[0]));
+        }
+        _ => return Err(CoreError::Invalid("Champ introuvable".into())),
+    }
+    Ok(take)
+}
+
 #[cfg(test)]
 mod tests {
+
+    fn mf(name: &str) -> MediaFile {
+        MediaFile { path: format!("/tmp/{name}"), filename: name.into(), content_type: "image/png".into(), size: 10 }
+    }
+
+    #[test]
+    fn media_into_embed_gallery_and_slots() {
+        let mut doc = json!({"messages":[{"data":{"embeds":[{"title":"A","image":{"url":""}},{"title":"B"}]}}]});
+        let n = attach_media(&mut doc, 0, &[mf("a.png"), mf("b.png"), mf("c.png"), mf("d.png"), mf("e.png")], "/messages/0/data/embeds/0/image/url").unwrap();
+        assert_eq!(n, 4); // a 4-image gallery
+        let e = doc["messages"][0]["data"]["embeds"].as_array().unwrap();
+        assert_eq!(e.len(), 5);
+        let url = e[0]["url"].as_str().unwrap();
+        assert!(url.contains("#gallery-"));
+        assert_eq!(e[0]["image"]["url"], "attachment://a.png");
+        assert_eq!(e[1]["url"], url);
+        assert_eq!(e[3]["image"]["url"], "attachment://d.png");
+        assert_eq!(e[4]["title"], "B"); // the next embed stays after the gallery
+        assert_eq!(doc["messages"][0]["data"]["_files"].as_array().unwrap().len(), 4);
+
+        // a single slot (created if missing) takes the first file, renamed if needed
+        attach_media(&mut doc, 0, &[mf("a.png")], "/messages/0/data/embeds/4/thumbnail/url").unwrap();
+        assert_eq!(doc["messages"][0]["data"]["embeds"][4]["thumbnail"]["url"], "attachment://a_2.png");
+    }
+
+    #[test]
+    fn media_into_v2_gallery() {
+        let mut doc = json!({"messages":[{"data":{"flags":32768,"components":[{"type":12,"items":[]}]}}]});
+        let n = attach_media(&mut doc, 0, &[mf("a.png"), mf("b.png")], "/messages/0/data/components/0/items").unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(doc["messages"][0]["data"]["components"][0]["items"][1]["media"]["url"], "attachment://b.png");
+    }
     use super::*;
 
     #[test]

@@ -42,8 +42,9 @@ pub struct Settings {
     pub default_avatar_url: Option<String>,
     pub confirm_destructive: bool,
     pub show_warnings: bool,
-    /// Editor and preview side by side (tablets / landscape).
-    pub dual_pane: bool,
+    /// Writing tools (file, mention, emoji) on the left of text inputs
+    /// (left-handed); on the right by default.
+    pub input_tools_left: bool,
     /// Colour picker favourites and recently used colours (ARGB).
     pub favorite_colors: Vec<u32>,
     pub recent_colors: Vec<u32>,
@@ -86,7 +87,7 @@ impl Default for Settings {
             default_avatar_url: None,
             confirm_destructive: true,
             show_warnings: true,
-            dual_pane: false,
+            input_tools_left: false,
             favorite_colors: vec![],
             recent_colors: vec![],
             auto_update_check: true,

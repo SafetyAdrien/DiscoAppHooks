@@ -390,7 +390,11 @@ fun DBox(
                 modifier = Modifier.padding(horizontal = 4.dp).size(22.dp).rotate(rotation),
             )
             Spacer(Modifier.width(4.dp))
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            BoxWithConstraints(Modifier.weight(1f)) {
+            // the badge (V2, MODIF…) keeps its room: the title ellipsizes first
+            val badgeRoom = if (badge != null) (6 + 10 + badge.length * 7).dp else 0.dp
+            val titleMax = (maxWidth - badgeRoom).coerceAtLeast(0.dp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     title,
                     color = dc.header,
@@ -398,6 +402,7 @@ fun DBox(
                     fontWeight = if (level == 0) FontWeight.Bold else FontWeight.SemiBold,
                     // The title has priority; the subtitle takes what is left.
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = titleMax),
                 )
                 if (badge != null) {
                     Spacer(Modifier.width(6.dp))
@@ -410,6 +415,7 @@ fun DBox(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
+            }
             }
             if (severity != null) {
                 Icon(
@@ -568,9 +574,15 @@ fun Badge(text: String, color: Color = Dc.c.brand) {
 
 /** Field caption: sentence case, like Discord's current forms. */
 @Composable
-fun FieldLabel(text: String, modifier: Modifier = Modifier, trailing: @Composable RowScope.() -> Unit = {}) {
+fun FieldLabel(text: String, modifier: Modifier = Modifier, required: Boolean = false, trailing: @Composable RowScope.() -> Unit = {}) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Dc.c.headerSecondary, modifier = Modifier.weight(1f))
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Dc.c.headerSecondary)
+        if (required) {
+            // like Discohook: a small italic mark next to the label
+            Spacer(Modifier.width(6.dp))
+            Text("requis", fontSize = 12.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, color = Dc.c.muted)
+        }
+        Spacer(Modifier.weight(1f))
         trailing()
     }
 }
@@ -626,8 +638,13 @@ fun DField(
     /** Message-writing field: shows the media, @ and emoji tools. */
     tools: Boolean = false,
     secret: Boolean = false,
+    /** Discord refuses the message without it: "requis" next to the label, counter always shown. */
+    required: Boolean = false,
+    /** Text Discord renders as markdown: shown live with its formatting. */
+    markdown: MdLevel? = null,
 ) {
     val dc = Dc.c
+    val mdTransform = remember(markdown, dc) { markdown?.let { MarkdownTransformation(it, dc) } }
     var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     LaunchedEffect(value) {
         if (value != tfv.text) tfv = TextFieldValue(value, TextRange(value.length))
@@ -657,8 +674,8 @@ fun DField(
         // Without a label, the counter goes inside the field (no empty line above it).
         val showCounter = maxLength != null && (count > maxLength * 0.7 || over)
         if (label != null) {
-            FieldLabel(label) {
-                if (maxLength != null && (count > maxLength * 0.7 || over)) {
+            FieldLabel(label, required = required) {
+                if (maxLength != null && (required || count > maxLength * 0.7 || over)) {
                     Text(
                         "$count/$maxLength", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                         color = if (over) dc.danger else dc.muted,
@@ -691,7 +708,11 @@ fun DField(
                 fontSize = if (monospace) 13.sp else 16.sp,
             ),
             cursorBrush = SolidColor(dc.brand),
-            visualTransformation = if (secret) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            visualTransformation = when {
+                secret -> androidx.compose.ui.text.input.PasswordVisualTransformation()
+                mdTransform != null -> mdTransform
+                else -> androidx.compose.ui.text.input.VisualTransformation.None
+            },
             decorationBox = { inner ->
                 Column(
                     Modifier
@@ -701,9 +722,11 @@ fun DField(
                         .border(1.dp, if (isErr || over) dc.danger else dc.border, Shapes.md),
                 ) {
                     if (tools && rich != null && richActions != null) {
-                        // Writing tools, side by side at the top-left of the input
+                        // Writing tools, side by side at the top of the input:
+                        // on the right, or on the left for left-handed users (setting)
                         Row(
                             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp),
+                            horizontalArrangement = if (LocalToolsLeft.current) Arrangement.Start else Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             InputTool(Icons.Rounded.PermMedia, "Importer un fichier ou un média") { richActions.openImport(active) }
@@ -744,6 +767,9 @@ fun DField(
     }
 }
 
+/** Writing tools (file, mention, emoji) on the left of text inputs (setting). */
+val LocalToolsLeft = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 @Composable
 private fun InputTool(icon: ImageVector, description: String, onClick: () -> Unit) {
     val dc = Dc.c
@@ -769,10 +795,14 @@ fun PathField(
     trailing: (@Composable () -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
     tools: Boolean = false,
+    required: Boolean = false,
+    markdown: MdLevel? = null,
 ) {
     DField(
         rich = Regex("^/messages/(\\d+)/").find(path)?.let { RichTarget(it.groupValues[1].toInt(), path) },
         tools = tools,
+        required = required,
+        markdown = markdown,
         value = value ?: "",
         onValueChange = { vm.setText(path, it) },
         label = label,

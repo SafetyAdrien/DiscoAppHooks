@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -73,7 +74,7 @@ fun ThemePicker(vm: AppViewModel, onCreate: () -> Unit, onEditGradient: (ThemePa
         } else vm.updateSettings { it.copy(themeId = p.id, followSystem = false) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        ThemePreviewCard()
+        ThemePreviewCard(vm)
         TileRow("Couleurs simples") {
             item(key = "auto") {
                 Tile(s.followSystem, { vm.updateSettings { it.copy(followSystem = !it.followSystem) } }) {
@@ -149,32 +150,119 @@ private fun Tile(selected: Boolean, onClick: () -> Unit, onLong: (() -> Unit)? =
 }
 
 /** Mini "Messages" screen drawn with the current theme (changes live). */
+/** Sample message shown by the theme preview (an announcement with an embed and buttons). */
+private val PREVIEW_SAMPLE: kotlinx.serialization.json.JsonObject by lazy {
+    app.discoapphooks.Lenient.parseToJsonElement(
+        """{"_id":"theme-preview","data":{
+        "content":"Salut tout le monde ! 👋 Voici à quoi ressemblent tes messages avec ce **thème**.",
+        "embeds":[{"title":"Annonce du serveur","description":"Les couleurs de l'aperçu suivent le thème choisi.","color":5793266,
+          "fields":[{"name":"Quand","value":"Ce soir","inline":true},{"name":"Où","value":"#général","inline":true}]}],
+        "components":[{"type":1,"components":[
+          {"type":2,"style":1,"label":"Je participe","custom_id":"a"},
+          {"type":2,"style":2,"label":"Plus tard","custom_id":"b"}]}]}}""",
+    ) as kotlinx.serialization.json.JsonObject
+}
+
+/**
+ * Mini "Aperçu" page drawn with the theme: channel header, a real Discord
+ * message (the same renderer as the preview) and the message bar.
+ */
 @Composable
-private fun ThemePreviewCard() {
+private fun ThemePreviewCard(vm: AppViewModel) {
     val dc = Dc.c
-    val rows = listOf(
-        Triple("Nelly", "Bonnes vacances en Espagne !", Color(0xFF3BA55C)),
-        Triple("Groupe d'étude", "Quelqu'un peut expliquer ?", Color(0xFFEB459E)),
-        Triple("phibi", "Je les ajoute au serveur", Color(0xFF5865F2)),
-    )
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).themeBackground(dc)
-            .border(1.dp, dc.border, RoundedCornerShape(18.dp)).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text("Messages", color = dc.header, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-        for ((name, msg, color) in rows) {
+    val shape = RoundedCornerShape(18.dp)
+    Box(Modifier.fillMaxWidth().clip(shape).themeBackground(dc).border(1.dp, dc.border, shape)) {
+        Column(Modifier.fillMaxWidth()) {
+            // channel header
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(androidx.compose.ui.res.painterResource(app.discoapphooks.R.drawable.ic_ch_text), null, tint = dc.interactive, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("général", color = dc.header, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Icon(Icons.Rounded.Search, null, tint = dc.interactive, modifier = Modifier.size(20.dp))
+            }
+            HorizontalDivider(color = dc.divider)
+            MessagePreview(PREVIEW_SAMPLE, null, vm.previewProfile, vm.settings.messageDisplay, vm.settings.compactAvatars)
+            Spacer(Modifier.height(12.dp))
+            // message bar
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(dc.bgSecondary).padding(10.dp),
+                Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp)).background(dc.bgSecondary).padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(34.dp).clip(CircleShape).background(color))
+                Icon(Icons.Rounded.AddCircle, null, tint = dc.interactive, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(name, color = dc.header, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text(msg, color = dc.muted, fontSize = 13.sp, maxLines = 1)
+                Text("Envoyer un message dans #général", color = dc.muted, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                Icon(Icons.Rounded.EmojiEmotions, null, tint = dc.interactive, modifier = Modifier.size(22.dp))
+            }
+        }
+        // a picture of the theme, not a working message: swallow every touch
+        Box(
+            Modifier.matchParentSize().clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+            ) {},
+        )
+    }
+}
+
+/** Paramètres › Apparence: the "Thèmes" entry, with the current theme. */
+@Composable
+fun ThemesRow(vm: AppViewModel, onOpen: () -> Unit) {
+    val dc = Dc.c
+    val s = vm.settings
+    val current = vm.palette(androidx.compose.foundation.isSystemInDarkTheme())
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).paletteFill(current).border(1.dp, dc.border, RoundedCornerShape(12.dp)))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Thèmes", color = dc.header, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text(
+                if (s.followSystem) "Automatique · ${current.name}" else current.name,
+                color = dc.muted, fontSize = 13.sp, maxLines = 1,
+            )
+        }
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = dc.interactive)
+    }
+}
+
+/**
+ * Paramètres › Thèmes: the preview, solid colours and gradients, the
+ * device-theme pair, editing / creating a theme (bottom sheet).
+ */
+@Composable
+fun ThemesScreen(vm: AppViewModel, onEditAdvanced: (String) -> Unit) {
+    val dc = Dc.c
+    val s = vm.settings
+    // theme creator (bottom sheet): null = new theme
+    var creatorOpen by remember { mutableStateOf(false) }
+    var creatorFor by remember { mutableStateOf<ThemePalette?>(null) }
+    if (creatorOpen) ThemeCreatorSheet(vm, creatorFor) { creatorOpen = false }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp).padding(top = 4.dp, bottom = LocalBottomInset.current + 16.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        SettingsGroup(null) {
+            Column(Modifier.padding(16.dp)) {
+                ThemePicker(vm, onCreate = { creatorFor = null; creatorOpen = true }, onEditGradient = { creatorFor = it; creatorOpen = true }, onEditAdvanced = onEditAdvanced)
+            }
+            val current = vm.palettes.firstOrNull { it.id == s.themeId }
+            if (current != null && !current.builtin && !s.followSystem) {
+                MenuDivider()
+                SettingsRow("Modifier « ${current.name} »", Icons.Rounded.Palette, onClick = {
+                    if (current.background.isNotEmpty()) { creatorFor = current; creatorOpen = true } else onEditAdvanced(current.id)
+                })
+            }
+        }
+        if (s.followSystem) {
+            SettingsGroup("Selon l'appareil") {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DSelect("Thème clair", vm.palettes.filter { !it.dark }.map { it.id to it.name }, s.lightThemeId, { id -> vm.updateSettings { it.copy(lightThemeId = id) } })
+                    DSelect("Thème sombre", vm.palettes.filter { it.dark }.map { it.id to it.name }, s.darkThemeId, { id -> vm.updateSettings { it.copy(darkThemeId = id) } })
                 }
-                Box(Modifier.size(8.dp).clip(CircleShape).background(dc.brand))
             }
         }
     }

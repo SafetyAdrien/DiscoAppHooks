@@ -1,6 +1,27 @@
 {
   "versions": [
     {
+      "version": "beta-0.9.2",
+      "date": "2026-11-28",
+      "title": "Barre flottante, éditeur plus rapide et badges Discord",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "fix", "text": "Déconnecter le bot ferme vraiment sa session Discord : il passe hors ligne tout de suite, au lieu de rester affiché en ligne quelques minutes." },
+        { "kind": "fix", "text": "Les badges de ton profil suivent ceux de Discord : tous les badges du compte, et maintenant le badge Booster de serveur avec son niveau (reconnecte-toi une fois avec Discord pour l'autoriser)." },
+        { "kind": "feature", "text": "Importe tes images directement depuis chaque champ média : image, miniature, icône d'auteur et de pied de page, miniature de section, galerie et fichier (Components V2). Plusieurs images dans l'image d'un embed forment une galerie Discord (4 max), comme sur Discohook." },
+        { "kind": "change", "text": "Champs d'embed comme sur Discohook : chaque champ s'affiche « Champ 1, 2… » avec seulement son Nom et sa Valeur ; un nouveau champ arrive vide et pas « en ligne », Nom et Valeur sont marqués « requis » avec leur compteur (256 et 1024 caractères), et Discord ne recevra pas un champ incomplet." },
+        { "kind": "change", "text": "Les nouveaux éléments arrivent vides (texte, section, conteneur, embed, champ, bouton, sondage, modal…) : plus de texte d'exemple à effacer, et pas d'erreur rouge tant que tu n'as rien écrit." },
+        { "kind": "change", "text": "Les outils fichier, mention et emoji des champs de texte passent à droite, avec un réglage « Outils d'écriture à gauche » pour les gauchers." },
+        { "kind": "visual", "text": "Nouvelle barre de navigation flottante, détachée du bord : l'onglet actif s'ouvre en pastille colorée et « Vous » affiche ton avatar Discord." },
+        { "kind": "visual", "text": "L'aperçu des thèmes montre un vrai message Discord, comme la page Aperçu." },
+        { "kind": "feature", "text": "Le markdown s'affiche en direct dans les champs où Discord le rend (contenu, titre et description d'embed, nom et valeur de champ, textes Components V2 et de modal) : gras, italique, titres, code, spoilers, liens, mentions…, avec les marqueurs toujours visibles." },
+        { "kind": "change", "text": "Le profil (nom et avatar) passe dans Intégrations › Webhooks, juste sous tes webhooks, et s'applique à tous les messages." },
+        { "kind": "change", "text": "Les thèmes ont leur propre page : Paramètres › Apparence › Thèmes." },
+        { "kind": "change", "text": "Components V2 : le champ d'un texte s'appelle « Contenu » et le bouton du conteneur « Ajouter »." },
+        { "kind": "change", "text": "L'option « Double volet » est retirée : éditeur et aperçu côte à côte restent automatiques sur tablette uniquement." }
+      ]
+    },
+    {
       "version": "beta-0.9.1",
       "date": "2026-11-28",
       "title": "Thèmes dégradés et connexion Discord corrigée",

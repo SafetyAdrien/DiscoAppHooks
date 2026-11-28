@@ -153,13 +153,9 @@ fun BackupsContent(vm: AppViewModel, onLoaded: () -> Unit) {
 /** Round theme swatch, like Discord's Appearance settings. */
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<String, Int>? = null) {
+fun SettingsScreen(vm: AppViewModel, onOpenThemes: () -> Unit, jump: Pair<String, Int>? = null) {
     val dc = Dc.c
     val s = vm.settings
-    // theme creator (bottom sheet): null = new theme
-    var creatorOpen by remember { mutableStateOf(false) }
-    var creatorFor by remember { mutableStateOf<uniffi.discohook_core.ThemePalette?>(null) }
-    if (creatorOpen) ThemeCreatorSheet(vm, creatorFor) { creatorOpen = false }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     var highlight by remember { mutableStateOf<String?>(null) }
     // "À propos" requested from elsewhere (update popup)
@@ -175,28 +171,11 @@ fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<S
     LazyColumn(
         Modifier.fillMaxSize().background(dc.bgPrimary),
         state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = LocalBottomInset.current + 16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item {
-            SettingsGroup("Thème") {
-                Column(Modifier.padding(16.dp)) {
-                    ThemePicker(vm, onCreate = { creatorFor = null; creatorOpen = true }, onEditGradient = { creatorFor = it; creatorOpen = true }, onEditAdvanced = onEditTheme)
-                }
-                if (s.followSystem) {
-                    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        DSelect("Thème clair", vm.palettes.filter { !it.dark }.map { it.id to it.name }, s.lightThemeId, { id -> vm.updateSettings { it.copy(lightThemeId = id) } })
-                        DSelect("Thème sombre", vm.palettes.filter { it.dark }.map { it.id to it.name }, s.darkThemeId, { id -> vm.updateSettings { it.copy(darkThemeId = id) } })
-                    }
-                }
-                val current = vm.palettes.firstOrNull { it.id == s.themeId }
-                if (current != null && !current.builtin && !s.followSystem) {
-                    MenuDivider()
-                    SettingsRow("Modifier « ${current.name} »", Icons.Rounded.Palette, onClick = {
-                        if (current.background.isNotEmpty()) { creatorFor = current; creatorOpen = true } else onEditTheme(current.id)
-                    })
-                }
-            }
+            SettingsGroup("Apparence") { ThemesRow(vm, onOpenThemes) }
         }
         item {
             SettingsGroup("Accessibilité") {
@@ -228,7 +207,10 @@ fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<S
                     DField(s.defaultAvatarUrl ?: "", { v -> vm.updateSettings { it.copy(defaultAvatarUrl = v.ifBlank { null }) } }, "Avatar par défaut", placeholder = "https://…", keyboardType = KeyboardType.Uri)
                     DSwitch("Confirmer les suppressions", s.confirmDestructive, { v -> vm.updateSettings { it.copy(confirmDestructive = v) } })
                     DSwitch("Afficher les avertissements", s.showWarnings, { v -> vm.updateSettings { it.copy(showWarnings = v) } }, subtitle = "Ex. : boutons interactifs sans webhook de bot")
-                    DSwitch("Double volet", s.dualPane, { v -> vm.updateSettings { it.copy(dualPane = v) } }, subtitle = "Éditeur et aperçu côte à côte (automatique sur grand écran)")
+                    DSwitch(
+                        "Outils d'écriture à gauche", s.inputToolsLeft, { v -> vm.updateSettings { it.copy(inputToolsLeft = v) } },
+                        subtitle = "Fichier, mention et emoji au-dessus des champs de texte : à droite par défaut, à gauche pour les gauchers",
+                    )
                 }
             }
         }

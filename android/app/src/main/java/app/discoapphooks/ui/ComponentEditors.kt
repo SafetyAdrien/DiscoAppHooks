@@ -2,6 +2,9 @@
 
 package app.discoapphooks.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
@@ -93,7 +96,7 @@ private fun AddComponentMenu(vm: AppViewModel, arrPath: String, inContainer: Boo
     var open by remember { mutableStateOf(false) }
     Box {
         DButton(
-            if (inContainer) "Ajouter dans le conteneur" else "Ajouter un composant", { open = true },
+            if (inContainer) "Ajouter" else "Ajouter un composant", { open = true },
             icon = Icons.Rounded.Add, kind = if (inContainer) BtnKind.GHOST else BtnKind.SECONDARY,
             small = inContainer, modifier = if (inContainer) Modifier else Modifier.fillMaxWidth(),
         )
@@ -140,8 +143,8 @@ private fun ComponentItem(
     ) {
         when (type) {
             CT.TEXT_DISPLAY -> PathField(
-                vm, "$p/content", c.str("content"), "Texte (markdown)", singleLine = false, minLines = 3,
-                maxLength = vm.limits.v2TotalText.toInt(), tools = true,
+                vm, "$p/content", c.str("content"), "Contenu", singleLine = false, minLines = 3,
+                maxLength = vm.limits.v2TotalText.toInt(), tools = true, markdown = MdLevel.FULL,
             )
             CT.CONTAINER -> {
                 ColorField("Couleur d'accent", c.long("accent_color")) { vm.setNumber("$p/accent_color", it) }
@@ -194,7 +197,7 @@ private fun SectionEditor(vm: AppViewModel, p: String, c: JsonObject, data: Json
         key(t.key) {
             val tp = "$p/components/$ti"
             Row {
-                PathField(vm, "$tp/content", t.str("content"), "Texte ${ti + 1}", singleLine = false, minLines = 2, modifier = Modifier.weight(1f), tools = true)
+                PathField(vm, "$tp/content", t.str("content"), "Texte ${ti + 1}", singleLine = false, minLines = 2, modifier = Modifier.weight(1f), tools = true, markdown = MdLevel.FULL)
                 Column {
                     Spacer(Modifier.height(20.dp))
                     IconAction(Icons.Rounded.Close, "Retirer ce texte", { vm.remove(tp) }, enabled = texts.size > 1, tint = Dc.c.danger)
@@ -209,7 +212,7 @@ private fun SectionEditor(vm: AppViewModel, p: String, c: JsonObject, data: Json
     SectionTitle("Accessoire")
     Segmented(
         listOf(CT.THUMBNAIL to "Miniature", CT.BUTTON to "Bouton"), acc?.int("type"), shape = ComponentShape, onSelect =
-        { t -> if (t != acc?.int("type")) vm.setJson("$p/accessory", uniffi.discohook_core.templateJson(if (t == CT.THUMBNAIL) "thumbnail" else "button_link")) },
+        { t -> if (t != acc?.int("type")) vm.setTemplate("$p/accessory", if (t == CT.THUMBNAIL) "thumbnail" else "button_link") },
     )
     when (acc?.int("type")) {
         CT.THUMBNAIL -> {
@@ -239,20 +242,37 @@ private fun GalleryEditor(vm: AppViewModel, p: String, c: JsonObject, data: Json
             }
         }
     }
-    DButton(
-        "Ajouter un média · ${items.size}/$max", { vm.insertTemplate("$p/items", "gallery_item") }, icon = Icons.Rounded.Add,
-        kind = BtnKind.GHOST, small = true, enabled = items.size < max,
-    )
+    val messageIndex = remember(p) { Regex("^/messages/(\\d+)/").find(p)?.groupValues?.get(1)?.toInt() }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (messageIndex != null) vm.importMedia(messageIndex, uris, "$p/items")
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (messageIndex != null) DButton(
+            "Importer", { pick.launch(arrayOf("image/*", "video/*")) }, icon = Icons.Rounded.PermMedia,
+            kind = BtnKind.SECONDARY, small = true, enabled = items.size < max,
+        )
+        DButton(
+            "Ajouter un lien · ${items.size}/$max", { vm.insertTemplate("$p/items", "gallery_item") }, icon = Icons.Rounded.Add,
+            kind = BtnKind.GHOST, small = true, enabled = items.size < max,
+        )
+    }
 }
 
 @Composable
 private fun FileComponentEditor(vm: AppViewModel, p: String, c: JsonObject, data: JsonObject) {
     val names = data.arr("_files").mapNotNull { it.str("filename") } + data.arr("attachments").mapNotNull { it.str("filename") }
     val current = c.child("file")?.str("url")?.removePrefix("attachment://")
-    if (names.isEmpty()) {
-        Hint("Ajoute d'abord un fichier au message (section Fichiers).", color = Dc.c.warning)
+    val messageIndex = remember(p) { Regex("^/messages/(\\d+)/").find(p)?.groupValues?.get(1)?.toInt() }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && messageIndex != null) vm.importMedia(messageIndex, listOf(uri), "$p/file/url")
     }
-    DSelect("Fichier joint", names.map { it to it }, current, { vm.setText("$p/file/url", "attachment://$it") }, placeholder = "Choisir un fichier du message")
+    if (names.isNotEmpty()) {
+        DSelect("Fichier joint", names.map { it to it }, current, { vm.setText("$p/file/url", "attachment://$it") }, placeholder = "Choisir un fichier du message")
+    }
+    if (messageIndex != null) DButton(
+        if (names.isEmpty()) "Importer un fichier" else "Importer un autre fichier", { pick.launch("*/*") },
+        icon = Icons.Rounded.PermMedia, kind = BtnKind.SECONDARY, small = true,
+    )
     DSwitch("Spoiler", c.bool("spoiler") == true, { vm.setBool("$p/spoiler", it) })
 }
 
@@ -312,7 +332,7 @@ private fun styleName(style: Int?) = when (style) {
 private fun withStyle(b: JsonObject, style: Int): JsonObject {
     var o = b.with("style" to jnum(style))
     o = if (style == BS.LINK) {
-        o.without("custom_id", "sku_id").let { if (it.has("url")) it else it.with("url" to jstr("https://discord.com")) }
+        o.without("custom_id", "sku_id").let { if (it.has("url")) it else it.with("url" to jstr("")) }
     } else {
         o.without("url", "sku_id").let { if (it.has("custom_id")) it else it.with("custom_id" to jstr("dah_" + System.nanoTime().toString(36))) }
     }

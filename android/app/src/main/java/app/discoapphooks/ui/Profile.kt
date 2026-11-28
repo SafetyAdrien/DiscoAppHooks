@@ -235,7 +235,7 @@ private fun AccountProfileView(
     var menu by remember { mutableStateOf(false) }
     val login = { signInWithDiscord(vm) }
     Box(Modifier.fillMaxSize().background(dc.bgPrimary)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = LocalBottomInset.current + 16.dp)) {
             ProfileHeader(
                 bannerUrl = account?.bannerUrl,
                 bannerColor = account?.accentColor?.let { Color(0xFF000000 or it.toLong()) } ?: dc.brand,
@@ -412,7 +412,7 @@ private fun BotProfileView(vm: AppViewModel, onBack: () -> Unit, onConnectBot: (
         "error" -> "Erreur"
         else -> "Hors ligne"
     }
-    Column(Modifier.fillMaxSize().background(dc.bgPrimary).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+    Column(Modifier.fillMaxSize().background(dc.bgPrimary).verticalScroll(rememberScrollState()).padding(bottom = LocalBottomInset.current + 16.dp)) {
         ProfileHeader(
             bannerUrl = user?.bannerUrl,
             bannerColor = user?.accentColor?.let { Color(0xFF000000 or it.toLong()) } ?: dc.brand,
