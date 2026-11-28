@@ -32,6 +32,9 @@ val appVersionCode: Int = run {
 // URL of an update manifest. Empty = update checks disabled.
 val updateSource: String = (project.findProperty("discoapphooks.updateSource") as String?) ?: ""
 // GitHub repository ("owner/repo") for links in the release notes
+// Discord application behind "Se connecter avec Discord" (public id, not a secret;
+// its OAuth2 redirect must contain discoapphooks://oauth)
+val discordClientId: String = (project.findProperty("discoapphooks.discordClientId") as String?)?.trim() ?: ""
 val githubRepo: String = updateSource.takeIf { Regex("^[\\w.-]+/[\\w.-]+$").matches(it) } ?: ""
 // Commit the APK is built from (shown as "(abc1234)" in the release notes)
 val gitSha: String = providers.exec {
@@ -55,6 +58,7 @@ android {
         buildConfigField("String", "UPDATE_SOURCE", "\"$updateSource\"")
         buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        buildConfigField("String", "DISCORD_CLIENT_ID", "\"$discordClientId\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }
         vectorDrawables { useSupportLibrary = true }
     }

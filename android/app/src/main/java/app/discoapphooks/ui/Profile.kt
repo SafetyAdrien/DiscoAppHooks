@@ -266,8 +266,8 @@ private fun AccountProfileView(
     val dc = Dc.c
     val account = vm.account
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var login by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    val login = { signInWithDiscord(vm) }
     Box(Modifier.fillMaxSize().background(dc.bgPrimary)) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 120.dp)) {
             ProfileHeader(
@@ -308,16 +308,16 @@ private fun AccountProfileView(
                         vm.openUrl("https://discord.com/users/${account.id}")
                     }
                 } else {
-                    ProfileButton(if (vm.accountLoading) "Connexion…" else "Se connecter avec Discord", Icons.AutoMirrored.Rounded.Login) { login = true }
+                    ProfileButton(if (vm.accountLoading) "Connexion…" else "Se connecter avec Discord", Icons.AutoMirrored.Rounded.Login) { login() }
                 }
             }
             Spacer(Modifier.height(10.dp))
             ProfileTabs(listOf("Principal", "Sauvegardes", "Serveurs"), tab) { tab = it }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 when (tab) {
-                    0 -> AccountMainTab(vm, onBackups = { tab = 1 }, onServers = { tab = 2 }, onLogin = { login = true })
+                    0 -> AccountMainTab(vm, onBackups = { tab = 1 }, onServers = { tab = 2 }, onLogin = { login() })
                     1 -> BackupsContent(vm, onBackupLoaded)
-                    else -> AccountServersTab(vm, onLogin = { login = true })
+                    else -> AccountServersTab(vm, onLogin = { login() })
                 }
             }
         }
@@ -331,7 +331,6 @@ private fun AccountProfileView(
             ),
         )
     }
-    if (login) AccountLoginSheet(vm, vm.accountError.takeIf { vm.account == null }, onContinue = { u -> login = false; vm.openUrl(u) }) { login = false }
     DMenu(menu, { menu = false }, title = account?.name) {
         DMenuItem("Actualiser", Icons.Rounded.Refresh, { menu = false; vm.loadAccount() })
         MenuDivider()
@@ -419,52 +418,21 @@ private fun GuildIcon(name: String, url: String?) {
 }
 
 /**
- * "Se connecter avec Discord" (OAuth2): the Discord login page opens in
- * the app; the redirect carrying the access token is caught before it
- * loads. Needs the application's id and its redirect URI registered.
+ * "Se connecter avec Discord" (OAuth2): Discord's authorization page opens
+ * in the browser, "Autoriser" brings the user back to the app
+ * (discoapphooks://oauth) with a read-only token.
  */
-@Composable
-private fun AccountLoginSheet(vm: AppViewModel, initialError: String?, onContinue: (String) -> Unit, onDismiss: () -> Unit) {
-    val dc = Dc.c
-    val clipboard = LocalClipboardManager.current
-    val redirect = remember { uniffi.discohook_core.accountRedirectUri() }
-    var clientId by remember { mutableStateOf(vm.settings.accountClientId ?: vm.botUser?.id.orEmpty()) }
-    var error by remember { mutableStateOf(initialError) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = dc.bgPrimary,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Se connecter avec Discord", style = MaterialTheme.typography.titleLarge)
-            Hint("Discord demande une application pour te connecter : utilise celle de ton bot (ou crée-en une sur le portail développeur).")
-            ErrorBox(error)
-            Text("1. Application ID", color = dc.header, fontWeight = FontWeight.SemiBold)
-            DField(clientId, { clientId = it.filter(Char::isDigit) }, null, placeholder = "123456789012345678", keyboardType = KeyboardType.Number,
-                trailing = { PasteButton { clientId = it.filter(Char::isDigit) } })
-            Text("2. Ajoute cette adresse dans OAuth2 › Redirects", color = dc.header, fontWeight = FontWeight.SemiBold)
-            Row(
-                Modifier.fillMaxWidth().clip(app.discoapphooks.ui.theme.Shapes.md).background(dc.input).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(redirect, color = dc.text, fontFamily = FontFamily.Monospace, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                IconAction(Icons.Rounded.ContentCopy, "Copier", { clipboard.setText(AnnotatedString(redirect)); vm.toast("Adresse copiée") }, size = 36.dp)
-            }
-            Hint("Portail développeur Discord › ton application › OAuth2 › Redirects › Add Redirect, puis Save Changes.")
-            DButton(
-                "Continuer vers Discord", {
-                    error = null
-                    vm.accountLoginUrl(clientId)?.let(onContinue)
-                },
-                icon = Icons.AutoMirrored.Rounded.Login, enabled = clientId.length >= 15, loading = vm.busy, modifier = Modifier.fillMaxWidth(),
-            )
-            Hint("Discord s'ouvre dans ton navigateur ; après « Autoriser », tu reviens automatiquement ici. L'app lit uniquement ton nom, ton avatar, ta bannière, tes badges et la liste de tes serveurs : elle ne voit ni ton mot de passe ni tes messages.")
-        }
+private fun signInWithDiscord(vm: AppViewModel) {
+    // The app's own Discord application, else the connected bot's application
+    // (a bot's user id is its application id).
+    val clientId = app.discoapphooks.BuildConfig.DISCORD_CLIENT_ID
+        .ifBlank { vm.botUser?.id.orEmpty() }
+        .ifBlank { vm.settings.accountClientId.orEmpty() }
+    if (clientId.isBlank()) {
+        vm.toast("Connecte d'abord ton bot (Intégrations) : la connexion Discord passe par son application.")
+        return
     }
+    vm.accountLoginUrl(clientId)?.let { vm.openUrl(it) }
 }
 
 // ── the bot ────────────────────────────────────────────────────────────

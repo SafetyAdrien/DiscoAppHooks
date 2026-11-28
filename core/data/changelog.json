@@ -1,6 +1,15 @@
 {
   "versions": [
     {
+      "version": "beta-0.8",
+      "date": "2026-11-28",
+      "title": "Connexion Discord en un bouton",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "change", "text": "« Se connecter avec Discord » est désormais un simple bouton : plus d'ID d'application à saisir. La connexion passe par l'application de ton bot (ajoute discoapphooks://oauth dans OAuth2 › Redirects de son application, une seule fois)." }
+      ]
+    },
+    {
       "version": "beta-0.7",
       "date": "2026-11-28",
       "title": "Ton profil Discord et ton bot en ligne",
