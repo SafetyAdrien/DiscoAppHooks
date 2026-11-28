@@ -48,7 +48,7 @@ import java.util.Date
 fun SubScreen(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}, content: @Composable (PaddingValues) -> Unit) {
     val dc = Dc.c
     Scaffold(
-        containerColor = dc.bgPrimary,
+        containerColor = dc.solid(dc.bgPrimary),
         topBar = {
             Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(Icons.AutoMirrored.Rounded.ArrowBack, "Retour", onBack, tint = dc.header)
@@ -68,15 +68,7 @@ fun shareText(ctx: android.content.Context, text: String, title: String) {
 
 // ── backups tab ────────────────────────────────────────────────────────
 
-@Composable
-fun BackupsScreen(vm: AppViewModel, onLoaded: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().background(Dc.c.bgPrimary).verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-    ) { BackupsContent(vm, onLoaded) }
-}
-
-/** Backups list with its actions (Sauvegardes tab and profile). */
+/** Backups list with its actions (profile › Sauvegardes). */
 @Composable
 fun BackupsContent(vm: AppViewModel, onLoaded: () -> Unit) {
     val dc = Dc.c
@@ -159,41 +151,15 @@ fun BackupsContent(vm: AppViewModel, onLoaded: () -> Unit) {
 // ── "Vous" tab: settings ───────────────────────────────────────────────
 
 /** Round theme swatch, like Discord's Appearance settings. */
-@Composable
-private fun ThemeSwatch(p: ThemePalette, selected: Boolean, onClick: () -> Unit) {
-    val dc = Dc.c
-    val c = remember(p) { p.colors.toDColors(p.dark) }
-    Column(Modifier.width(72.dp).clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(
-                    // base themes are solid, colour themes show their accent
-                    if (p.id in BASE) Brush.linearGradient(listOf(c.bgPrimary, c.bgPrimary))
-                    else Brush.linearGradient(listOf(c.bgPrimary, c.bgSecondary, c.brand)),
-                )
-                .border(if (selected) 3.dp else 1.dp, if (selected) dc.brand else dc.border, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) {
-                Box(Modifier.size(22.dp).clip(CircleShape).background(dc.brand), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                }
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(p.name, color = if (selected) dc.header else dc.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-    }
-}
-
-private val BASE = setOf("light", "ash", "dark", "onyx")
 
 @Composable
 fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<String, Int>? = null) {
     val dc = Dc.c
     val s = vm.settings
-    var creating by remember { mutableStateOf(false) }
+    // theme creator (bottom sheet): null = new theme
+    var creatorOpen by remember { mutableStateOf(false) }
+    var creatorFor by remember { mutableStateOf<uniffi.discohook_core.ThemePalette?>(null) }
+    if (creatorOpen) ThemeCreatorSheet(vm, creatorFor) { creatorOpen = false }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     var highlight by remember { mutableStateOf<String?>(null) }
     // "À propos" requested from elsewhere (update popup)
@@ -213,36 +179,10 @@ fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<S
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item {
-            val base = vm.palettes.filter { it.id in BASE }.sortedBy { listOf("light", "ash", "dark", "onyx").indexOf(it.id) }
-            val others = vm.palettes.filter { it.id !in BASE }
             SettingsGroup("Thème") {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        for (p in base) ThemeSwatch(p, !s.followSystem && p.id == s.themeId) {
-                            vm.updateSettings { it.copy(themeId = p.id, followSystem = false) }
-                        }
-                    }
-                    Text("Thèmes de couleur", color = dc.headerSecondary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        for (p in others) ThemeSwatch(p, !s.followSystem && p.id == s.themeId) {
-                            vm.updateSettings { it.copy(themeId = p.id, followSystem = false) }
-                        }
-                        Column(Modifier.width(72.dp).clickable { creating = true }, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(Modifier.size(56.dp).clip(CircleShape).background(dc.btnSecondary), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Add, null, tint = dc.header)
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text("Créer", color = dc.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+                Column(Modifier.padding(16.dp)) {
+                    ThemePicker(vm, onCreate = { creatorFor = null; creatorOpen = true }, onEditGradient = { creatorFor = it; creatorOpen = true }, onEditAdvanced = onEditTheme)
                 }
-                MenuDivider()
-                SettingsRow("Comme l'appareil", Icons.Rounded.Contrast, subtitle = "Suit le mode clair / sombre du téléphone", trailing = {
-                    Switch(
-                        s.followSystem, { v -> vm.updateSettings { it.copy(followSystem = v) } },
-                        colors = SwitchDefaults.colors(checkedTrackColor = dc.brand, checkedBorderColor = dc.brand, uncheckedTrackColor = dc.btnSecondary, uncheckedBorderColor = dc.btnSecondary, uncheckedThumbColor = Color.White),
-                    )
-                })
                 if (s.followSystem) {
                     Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         DSelect("Thème clair", vm.palettes.filter { !it.dark }.map { it.id to it.name }, s.lightThemeId, { id -> vm.updateSettings { it.copy(lightThemeId = id) } })
@@ -250,9 +190,11 @@ fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<S
                     }
                 }
                 val current = vm.palettes.firstOrNull { it.id == s.themeId }
-                if (current != null && !current.builtin) {
+                if (current != null && !current.builtin && !s.followSystem) {
                     MenuDivider()
-                    SettingsRow("Modifier « ${current.name} »", Icons.Rounded.Palette, onClick = { onEditTheme(current.id) })
+                    SettingsRow("Modifier « ${current.name} »", Icons.Rounded.Palette, onClick = {
+                        if (current.background.isNotEmpty()) { creatorFor = current; creatorOpen = true } else onEditTheme(current.id)
+                    })
                 }
             }
         }
@@ -292,17 +234,6 @@ fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<S
         }
         item(key = "about") { AboutGroup(vm, highlight == "about") }
         item(key = "footer") { AppFooter(vm, full = true) }
-    }
-    if (creating) {
-        var name by remember { mutableStateOf("Mon thème") }
-        var base by remember { mutableStateOf(s.themeId) }
-        DDialog("Nouveau thème", { creating = false }, confirmText = "Créer", onConfirm = {
-            vm.createCustomTheme(base, name)?.let { onEditTheme(it) }
-            creating = false
-        }) {
-            DField(name, { name = it }, "Nom")
-            DSelect("Partir de", vm.palettes.map { it.id to it.name }, base, { base = it })
-        }
     }
 }
 

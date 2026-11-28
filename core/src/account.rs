@@ -47,35 +47,88 @@ pub struct AccountGuild {
     pub owner: bool,
 }
 
-/// Authorization page (implicit grant: the token comes back in the
-/// redirect's fragment).
-pub fn authorize_url(client_id: &str) -> String {
-    let redirect = url::form_urlencoded::byte_serialize(REDIRECT_URI.as_bytes()).collect::<String>();
+/// PKCE pair (RFC 7636) and an anti-forgery state, for one login.
+pub struct Pkce {
+    pub verifier: String,
+    pub challenge: String,
+    pub state: String,
+}
+
+const PKCE_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+
+fn random_string(len: usize) -> String {
+    (0..len).map(|_| PKCE_CHARS[fastrand::usize(..PKCE_CHARS.len())] as char).collect()
+}
+
+/// S256 challenge of a verifier: base64url(sha256(verifier)), no padding.
+pub fn challenge_of(verifier: &str) -> String {
+    use base64::Engine;
+    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
+}
+
+pub fn new_pkce() -> Pkce {
+    let verifier = random_string(64);
+    Pkce { challenge: challenge_of(&verifier), verifier, state: random_string(24) }
+}
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// Authorization page: authorization code grant with PKCE, which Discord
+/// requires for apps that come back through a link like discoapphooks://.
+pub fn authorize_url(client_id: &str, pkce: &Pkce) -> String {
     format!(
-        "https://discord.com/oauth2/authorize?client_id={client_id}&response_type=token&redirect_uri={redirect}&scope=identify%20guilds&prompt=consent"
+        "https://discord.com/oauth2/authorize?client_id={client_id}&response_type=code&redirect_uri={}&scope=identify%20guilds&code_challenge={}&code_challenge_method=S256&state={}&prompt=consent",
+        enc(REDIRECT_URI),
+        pkce.challenge,
+        pkce.state,
     )
 }
 
-/// Reads `access_token` / `expires_in` from the redirect URL.
-pub fn parse_redirect(redirect: &str) -> Result<(String, u64)> {
-    let fragment = redirect.split_once('#').map(|(_, f)| f).unwrap_or("");
+/// Reads `code` and `state` from the redirect URL (query or fragment).
+pub fn parse_redirect(redirect: &str) -> Result<(String, String)> {
     let query = redirect.split_once('?').map(|(_, q)| q.split('#').next().unwrap_or("")).unwrap_or("");
-    let mut token = None;
-    let mut expires = 604_800u64;
-    let mut error = None;
-    for (k, v) in url::form_urlencoded::parse(fragment.as_bytes()).chain(url::form_urlencoded::parse(query.as_bytes())) {
+    let fragment = redirect.split_once('#').map(|(_, f)| f).unwrap_or("");
+    let (mut code, mut state, mut error) = (None, String::new(), None);
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()).chain(url::form_urlencoded::parse(fragment.as_bytes())) {
         match k.as_ref() {
-            "access_token" => token = Some(v.to_string()),
-            "expires_in" => expires = v.parse().unwrap_or(expires),
-            "error_description" | "error" => error = Some(v.to_string()),
+            "code" => code = Some(v.to_string()),
+            "state" => state = v.to_string(),
+            "error_description" => error = Some(v.to_string()),
+            "error" if error.is_none() => error = Some(v.to_string()),
             _ => {}
         }
     }
-    match (token, error) {
-        (Some(t), _) => Ok((t, expires)),
+    match (code, error) {
+        (Some(c), _) => Ok((c, state)),
         (None, Some(e)) => Err(CoreError::Discord(format!("Connexion refusée : {e}"))),
-        (None, None) => Err(CoreError::Invalid("Discord n'a pas renvoyé de jeton".into())),
+        (None, None) => Err(CoreError::Invalid("Discord n'a pas renvoyé de code d'autorisation".into())),
     }
+}
+
+/// Exchanges the code for an access token (no client secret: PKCE verifier).
+/// Returns (access token, lifetime in seconds).
+pub fn exchange_code(client_id: &str, code: &str, verifier: &str) -> Result<(String, u64)> {
+    let form = format!(
+        "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
+        enc(code),
+        enc(REDIRECT_URI),
+        enc(client_id),
+        enc(verifier)
+    );
+    let v = request_auth("POST", &format!("{API}/oauth2/token"), Body::Form(&form), None).map_err(|e| match e {
+        CoreError::Discord(m) if m.contains("\"code\"") || m.contains("invalid_grant") => CoreError::Discord(
+            "Le code de connexion Discord est invalide ou a expiré : réessaie « Se connecter avec Discord ».".into(),
+        ),
+        CoreError::Discord(m) if m.contains("invalid_client") || m.contains("redirect_uri") => CoreError::Discord(format!(
+            "Discord refuse l'application de connexion ({m}). Vérifie la redirection {REDIRECT_URI} dans le portail développeur."
+        )),
+        other => other,
+    })?;
+    let token = get_str(&v, "access_token").ok_or_else(|| CoreError::Discord("Discord n'a pas renvoyé de jeton".into()))?;
+    Ok((token.to_string(), get_u64(&v, "expires_in").unwrap_or(604_800)))
 }
 
 fn get(token: &str, path: &str) -> Result<Value> {
@@ -180,11 +233,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn reads_the_token_from_the_redirect() {
-        let (t, e) = parse_redirect("discoapphooks://oauth#token_type=Bearer&access_token=abc123&expires_in=604800&scope=identify+guilds").unwrap();
-        assert_eq!((t.as_str(), e), ("abc123", 604800));
+    fn pkce_and_redirect() {
+        // RFC 7636, appendix B
+        assert_eq!(challenge_of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        let p = new_pkce();
+        assert_eq!(p.verifier.len(), 64);
+        let url = authorize_url("42", &p);
+        assert!(url.contains("response_type=code"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("redirect_uri=discoapphooks%3A%2F%2Foauth"));
+        let (code, state) = parse_redirect("discoapphooks://oauth?code=XyZ&state=abc").unwrap();
+        assert_eq!((code.as_str(), state.as_str()), ("XyZ", "abc"));
         assert!(parse_redirect("discoapphooks://oauth?error=access_denied&error_description=The+resource+owner+denied").is_err());
-        assert!(authorize_url("42").contains("redirect_uri=discoapphooks%3A%2F%2Foauth"));
     }
 
     #[test]

@@ -1,6 +1,19 @@
 {
   "versions": [
     {
+      "version": "beta-0.9.1",
+      "date": "2026-11-28",
+      "title": "Thèmes dégradés et connexion Discord corrigée",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "fix", "text": "« Se connecter avec Discord » ne s'arrête plus sur « Redirect URI is not supported by client » : la connexion utilise maintenant le flux sécurisé PKCE exigé par Discord pour les applications mobiles." },
+        { "kind": "feature", "text": "Nouveau choix du thème dans Paramètres, comme dans l'app Discord : un aperçu en direct, des couleurs simples (dont Automatique) et 14 thèmes dégradés, sombres ou clairs." },
+        { "kind": "feature", "text": "Crée ton propre thème depuis le bas de l'écran : mode sombre ou clair, jusqu'à 5 couleurs, direction du dégradé, intensité, « Surprends-moi ! », avec l'aperçu en direct derrière le panneau. Touche à nouveau ton thème pour le modifier, ou appui long pour le supprimer." },
+        { "kind": "fix", "text": "Les mises à jour s'annoncent en direct : l'app regarde toutes les 30 secondes (et dès que tu y reviens) si une nouvelle version est sortie, et la popup « Mise à jour disponible » reste affichée jusqu'à ce que tu la touches ou la fermes, au lieu de disparaître toute seule." },
+        { "kind": "change", "text": "Profil épuré : chaque action n'apparaît plus qu'une fois. Les sauvegardes sont dans Vous › Sauvegardes (l'onglet du bas disparaît), « Mon bot » et Paramètres sont en haut à droite de la bannière, et la barre flottante qui cachait le contenu est supprimée." }
+      ]
+    },
+    {
       "version": "beta-0.9",
       "date": "2026-11-28",
       "title": "Se connecter avec Discord, sans bot",

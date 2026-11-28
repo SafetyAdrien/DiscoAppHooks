@@ -27,6 +27,7 @@ import uniffi.discohook_core.UpdateInfo
 import uniffi.discohook_core.UploadCheck
 import uniffi.discohook_core.changelog
 import uniffi.discohook_core.checkForUpdate
+import uniffi.discohook_core.latestReleaseTag
 import uniffi.discohook_core.checkUpload
 import uniffi.discohook_core.downloadUpdate
 import uniffi.discohook_core.CoreException
@@ -637,10 +638,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             runCatching { settings = engine.updateSettings(settings.copy(lastSeenVersion = current)) }
         }
-        if (settings.autoUpdateCheck && updateSource.isNotBlank()) {
-            lastUpdateCheck = System.currentTimeMillis()
-            checkForUpdates(manual = false)
-        }
+        // The first automatic check runs from onForeground(), as soon as the app is on screen.
     }
 
     fun checkForUpdates(manual: Boolean) {
@@ -648,20 +646,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             updateMessage = "Aucune source de mises à jour n'est configurée dans cette version."
             return
         }
-        if (updateChecking) return
-        viewModelScope.launch {
-            updateChecking = true
-            val r = withContext(Dispatchers.IO) { runCatching { checkForUpdate(updateSource, BuildConfig.VERSION_NAME) } }
-            updateChecking = false
-            r.onSuccess { info ->
-                update = info
-                updateMessage = if (info == null) "DiscoAppHooks est à jour." else null
-                // The popup is shown once per new version (not at every periodic check).
-                if (info != null && !manual && banner == null && settings.dismissedUpdate != info.version && announced != info.version) {
-                    announced = info.version
-                    banner = Banner.Available(info)
-                }
-            }.onFailure { updateMessage = it.message }
+        viewModelScope.launch { fetchUpdate(manual) }
+    }
+
+    /** Full check (release notes + APK). True when the answer is final for this version. */
+    private suspend fun fetchUpdate(manual: Boolean): Boolean {
+        if (updateChecking) return false
+        updateChecking = true
+        val r = withContext(Dispatchers.IO) { runCatching { checkForUpdate(updateSource, BuildConfig.VERSION_NAME) } }
+        updateChecking = false
+        lastUpdateCheck = System.currentTimeMillis()
+        val info = r.getOrElse { updateMessage = it.message; return false }
+        update = info
+        updateMessage = if (info == null) "DiscoAppHooks est à jour." else null
+        if (info == null) return true
+        // A release whose APK is still uploading: ask again at the next poll.
+        if (info.apkUrl == null && info.pageUrl == null) return false
+        // The popup is shown once per new version (not at every periodic check).
+        if (!manual && banner == null && settings.dismissedUpdate != info.version && announced != info.version) {
+            announced = info.version
+            banner = Banner.Available(info)
+        }
+        return true
+    }
+
+    /**
+     * Automatic check while the app is open: probes the (uncached, unlimited)
+     * releases feed and only asks for the full release when a new tag shows up.
+     */
+    private suspend fun pollUpdate() {
+        val tag = withContext(Dispatchers.IO) { runCatching { latestReleaseTag(updateSource) } }
+        val latest = tag.getOrNull()
+        when {
+            // not a GitHub source (or feed unreachable): full check, less often
+            latest == null -> if (System.currentTimeMillis() - lastUpdateCheck >= UPDATE_FALLBACK_MS) fetchUpdate(manual = false)
+            latest == knownTag -> {}
+            !uniffi.discohook_core.versionIsNewer(latest, BuildConfig.VERSION_NAME) -> knownTag = latest
+            fetchUpdate(manual = false) -> knownTag = latest
         }
     }
 
@@ -767,7 +788,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** "Same as device theme" picks the light or the dark theme chosen by the user. */
+    /** Theme being created: shown live in the whole app until applied or dropped. */
+    var themeDraft by mutableStateOf<ThemePalette?>(null)
+
+    fun previewGradientTheme(dark: Boolean, colors: List<Long>, angle: Float, intensity: Float) {
+        themeDraft = engine.previewGradientTheme(dark, colors.map { it.toUInt() }, angle, intensity)
+    }
+
+    fun saveGradientTheme(id: String?, name: String, dark: Boolean, colors: List<Long>, angle: Float, intensity: Float): Boolean = try {
+        settings = engine.saveGradientTheme(id, name, dark, colors.map { it.toUInt() }, angle, intensity)
+        palettes = engine.palettes()
+        themeDraft = null
+        true
+    } catch (e: CoreException) {
+        toast(e.message ?: "Erreur"); false
+    }
+
     fun palette(systemDark: Boolean): ThemePalette {
+        themeDraft?.let { return it }
         val id = when {
             !settings.followSystem -> settings.themeId
             systemDark -> settings.darkThemeId
@@ -805,10 +843,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ── live update checks ─────────────────────────────────────────────
-    // While the app is on screen, updates are checked every few minutes, so
-    // the popup shows up without restarting the app.
+    // While the app is on screen, the releases feed is polled every
+    // UPDATE_POLL_MS (and right away when coming back), so the popup shows up
+    // within seconds of a release, without restarting the app.
     private var lastUpdateCheck = 0L
     private var announced: String? = null
+    private var knownTag: String? = null
     private var updateLoop: kotlinx.coroutines.Job? = null
 
     private var presenceLoop: kotlinx.coroutines.Job? = null
@@ -819,14 +859,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (updateLoop?.isActive == true) return
         updateLoop = viewModelScope.launch {
-            // Back on screen after a while: check right away, then every 10 min.
-            var interval = RESUME_CHECK_MS
             while (true) {
-                val due = lastUpdateCheck + interval - System.currentTimeMillis()
-                interval = UPDATE_INTERVAL_MS
-                if (due > 0) delay(due)
-                if (settings.autoUpdateCheck && updateSource.isNotBlank() && downloadProgress == null) checkForUpdates(manual = false)
-                lastUpdateCheck = System.currentTimeMillis()
+                if (settings.autoUpdateCheck && updateSource.isNotBlank() && downloadProgress == null && banner == null) pollUpdate()
+                delay(UPDATE_POLL_MS)
             }
         }
     }
@@ -853,8 +888,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
-        const val UPDATE_INTERVAL_MS = 10 * 60 * 1000L
-        const val RESUME_CHECK_MS = 2 * 60 * 1000L
+        const val UPDATE_POLL_MS = 30 * 1000L
+        const val UPDATE_FALLBACK_MS = 10 * 60 * 1000L
     }
 
     override fun onCleared() {

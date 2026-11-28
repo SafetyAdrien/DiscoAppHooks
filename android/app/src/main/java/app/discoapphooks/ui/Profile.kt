@@ -87,7 +87,7 @@ fun ProfileScreen(vm: AppViewModel, onOpenSettings: () -> Unit, onConnectBot: ()
         BackHandler { botView = false }
         BotProfileView(vm, onBack = { botView = false }, onConnectBot = onConnectBot)
     } else {
-        AccountProfileView(vm, onOpenBot = { botView = true }, onOpenSettings, onConnectBot, onBackupLoaded)
+        AccountProfileView(vm, onOpenBot = { botView = true }, onOpenSettings, onBackupLoaded)
     }
 }
 
@@ -113,7 +113,7 @@ private fun ProfileHeader(
             topEnd?.let { Box(Modifier.align(Alignment.TopEnd).padding(12.dp)) { it() } }
         }
         Box(Modifier.padding(start = 12.dp).align(Alignment.BottomStart)) {
-            Box(Modifier.size(104.dp).clip(CircleShape).background(dc.bgPrimary), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(104.dp).clip(CircleShape).background(dc.solid(dc.bgPrimary)), contentAlignment = Alignment.Center) {
                 Avatar(avatarUrl, 92.dp)
             }
             // Avatar decoration, drawn over the avatar like Discord
@@ -122,7 +122,7 @@ private fun ProfileHeader(
                 val c by animateColorAsState(dot, label = "dot")
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 6.dp).size(26.dp)
-                        .clip(CircleShape).background(dc.bgPrimary).padding(4.dp).clip(CircleShape).background(c),
+                        .clip(CircleShape).background(dc.solid(dc.bgPrimary)).padding(4.dp).clip(CircleShape).background(c),
                 )
             }
         }
@@ -208,18 +208,6 @@ private fun Card(onClick: (() -> Unit)? = null, content: @Composable ColumnScope
 }
 
 @Composable
-private fun RowCard(title: String, value: String?, onClick: () -> Unit) {
-    val dc = Dc.c
-    Card(onClick = onClick) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = dc.header, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-            if (value != null) Text(value, color = dc.muted, fontSize = 15.sp)
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = dc.interactive)
-        }
-    }
-}
-
-@Composable
 private fun MemberSince(ms: Long?) {
     val dc = Dc.c
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -232,27 +220,6 @@ private fun MemberSince(ms: Long?) {
     }
 }
 
-/** Floating bottom bar (Discord's "Quests · Shop · Nitro · Settings"). */
-@Composable
-private fun ProfileBar(modifier: Modifier, items: List<Triple<ImageVector, String, () -> Unit>>) {
-    val dc = Dc.c
-    Row(
-        modifier.fillMaxWidth().shadow(12.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp))
-            .background(dc.bgSecondaryAlt).border(1.dp, dc.border, RoundedCornerShape(24.dp)).padding(vertical = 8.dp),
-    ) {
-        for ((icon, label, action) in items) {
-            Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(onClick = action).padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(icon, label, tint = dc.header, modifier = Modifier.size(26.dp))
-                Spacer(Modifier.height(4.dp))
-                Text(label, color = dc.header, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
-        }
-    }
-}
-
 // ── the user's account ─────────────────────────────────────────────────
 
 @Composable
@@ -260,7 +227,6 @@ private fun AccountProfileView(
     vm: AppViewModel,
     onOpenBot: () -> Unit,
     onOpenSettings: () -> Unit,
-    onConnectBot: () -> Unit,
     onBackupLoaded: () -> Unit,
 ) {
     val dc = Dc.c
@@ -269,14 +235,19 @@ private fun AccountProfileView(
     var menu by remember { mutableStateOf(false) }
     val login = { signInWithDiscord(vm) }
     Box(Modifier.fillMaxSize().background(dc.bgPrimary)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 120.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             ProfileHeader(
                 bannerUrl = account?.bannerUrl,
                 bannerColor = account?.accentColor?.let { Color(0xFF000000 or it.toLong()) } ?: dc.brand,
                 avatarUrl = account?.avatarUrl,
                 decorationUrl = account?.decorationUrl,
-                // the bot's view, top right of the banner
-                topEnd = { BannerButton(Icons.Rounded.SmartToy, "Mon bot", onOpenBot) },
+                // top right of the banner, like Discord: the bot's view and the settings
+                topEnd = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BannerButton(Icons.Rounded.SmartToy, "Mon bot", onOpenBot)
+                        BannerButton(Icons.Rounded.Settings, "Paramètres", onOpenSettings)
+                    }
+                },
             )
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Spacer(Modifier.height(8.dp))
@@ -315,21 +286,12 @@ private fun AccountProfileView(
             ProfileTabs(listOf("Principal", "Sauvegardes", "Serveurs"), tab) { tab = it }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 when (tab) {
-                    0 -> AccountMainTab(vm, onBackups = { tab = 1 }, onServers = { tab = 2 }, onLogin = { login() })
+                    0 -> AccountMainTab(vm)
                     1 -> BackupsContent(vm, onBackupLoaded)
-                    else -> AccountServersTab(vm, onLogin = { login() })
+                    else -> AccountServersTab(vm)
                 }
             }
         }
-        ProfileBar(
-            Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 14.dp),
-            listOf(
-                Triple(Icons.Rounded.Hub, "Intégrations", onConnectBot),
-                Triple(Icons.Rounded.Bookmarks, "Sauvegardes") { tab = 1 },
-                Triple(Icons.Rounded.SmartToy, "Mon bot", onOpenBot),
-                Triple(Icons.Rounded.Settings, "Paramètres", onOpenSettings),
-            ),
-        )
     }
     DMenu(menu, { menu = false }, title = account?.name) {
         DMenuItem("Actualiser", Icons.Rounded.Refresh, { menu = false; vm.loadAccount() })
@@ -339,16 +301,15 @@ private fun AccountProfileView(
 }
 
 @Composable
-private fun AccountMainTab(vm: AppViewModel, onBackups: () -> Unit, onServers: () -> Unit, onLogin: () -> Unit) {
+private fun AccountMainTab(vm: AppViewModel) {
     val dc = Dc.c
     val account = vm.account
     if (account == null) {
+        // the sign-in button is right above, under the name
         Card {
             Text("Ton compte Discord", color = dc.header, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Spacer(Modifier.height(6.dp))
             Hint("Connecte-toi avec Discord pour voir ici ton profil : nom, avatar, bannière, badges et serveurs. L'app lit seulement ces informations, elle ne publie rien avec ton compte.")
-            Spacer(Modifier.height(10.dp))
-            DButton("Se connecter avec Discord", onLogin, icon = Icons.AutoMirrored.Rounded.Login, small = true)
         }
     } else {
         // Nitro card (Discord shows "Orbs" here)
@@ -362,8 +323,6 @@ private fun AccountMainTab(vm: AppViewModel, onBackups: () -> Unit, onServers: (
         }
         MemberSince(account.createdMs)
     }
-    RowCard("Sauvegardes", vm.backups.size.takeIf { it > 0 }?.toString(), onBackups)
-    if (account != null) RowCard("Serveurs", vm.accountGuilds?.size?.toString(), onServers)
     // Note, only stored on this phone
     Card {
         Text("Note (visible par toi uniquement)", color = dc.header, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -382,16 +341,12 @@ private fun AccountMainTab(vm: AppViewModel, onBackups: () -> Unit, onServers: (
 }
 
 @Composable
-private fun AccountServersTab(vm: AppViewModel, onLogin: () -> Unit) {
+private fun AccountServersTab(vm: AppViewModel) {
     val dc = Dc.c
     val guilds = vm.accountGuilds
     val botIn = vm.botGuilds.orEmpty().map { it.id }.toSet()
     when {
-        vm.account == null -> Card {
-            Hint("Connecte-toi avec Discord pour voir tes serveurs.")
-            Spacer(Modifier.height(8.dp))
-            DButton("Se connecter avec Discord", onLogin, icon = Icons.AutoMirrored.Rounded.Login, small = true)
-        }
+        vm.account == null -> Card { Hint("Connecte-toi avec Discord pour voir tes serveurs.") }
         guilds == null -> Hint("Chargement des serveurs…")
         guilds.isEmpty() -> Card { Hint("Aucun serveur.") }
         else -> Column(Modifier.clip(CardShape).background(dc.bgSecondary)) {
@@ -508,7 +463,7 @@ private fun BotProfileView(vm: AppViewModel, onBack: () -> Unit, onConnectBot: (
             ProfileTabs(listOf("Principal", "Activité", "Serveurs"), tab) { tab = it }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 when (tab) {
-                    0 -> BotMainTab(vm, onPresence = { presenceEditing = true }, onServers = { tab = 2 })
+                    0 -> BotMainTab(vm, onPresence = { presenceEditing = true })
                     1 -> BotActivityTab(vm)
                     else -> BotServersTab(vm)
                 }
@@ -530,7 +485,7 @@ private fun BotProfileView(vm: AppViewModel, onBack: () -> Unit, onConnectBot: (
 }
 
 @Composable
-private fun BotMainTab(vm: AppViewModel, onPresence: () -> Unit, onServers: () -> Unit) {
+private fun BotMainTab(vm: AppViewModel, onPresence: () -> Unit) {
     val dc = Dc.c
     val s = vm.settings
     val user = vm.botUser
@@ -561,7 +516,6 @@ private fun BotMainTab(vm: AppViewModel, onPresence: () -> Unit, onServers: () -
         Text(user?.bio ?: "Pas encore de bio : ajoute-la avec « Modifier le profil du bot ».", color = if (user?.bio != null) dc.text else dc.muted, fontSize = 16.sp, lineHeight = 22.sp)
     }
     MemberSince(user?.createdMs)
-    RowCard("Serveurs", (vm.botGuilds?.size ?: vm.botPresence.guilds.toInt()).takeIf { it > 0 }?.toString(), onServers)
 }
 
 @Composable
@@ -630,7 +584,7 @@ private fun PresenceSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = dc.bgSecondaryAlt,
+        containerColor = dc.solid(dc.bgSecondaryAlt),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(
@@ -685,7 +639,7 @@ private fun EditBotProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = dc.bgPrimary,
+        containerColor = dc.solid(dc.bgPrimary),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(
@@ -705,7 +659,7 @@ private fun EditBotProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     EditChip(Modifier.align(Alignment.TopEnd).padding(8.dp))
                 }
                 Box(Modifier.align(Alignment.BottomStart).padding(start = 12.dp).clickable { pickAvatar.launch("image/*") }) {
-                    Box(Modifier.size(84.dp).clip(CircleShape).background(dc.bgPrimary), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(84.dp).clip(CircleShape).background(dc.solid(dc.bgPrimary)), contentAlignment = Alignment.Center) {
                         if (avatar != null) AsyncImage(avatar, null, contentScale = ContentScale.Crop, modifier = Modifier.size(74.dp).clip(CircleShape))
                         else Avatar(user?.avatarUrl, 74.dp)
                     }

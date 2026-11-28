@@ -249,6 +249,23 @@ impl Storage {
         }
     }
 
+    /// Login in progress (client id, PKCE verifier, state): survives the
+    /// app being closed while the browser is open.
+    pub fn load_pending_login(&self) -> Option<(String, String, String)> {
+        let v: serde_json::Value = read_json(&self.dir.join("oauth_pending.json"))?;
+        Some((v.get("client_id")?.as_str()?.into(), v.get("verifier")?.as_str()?.into(), v.get("state")?.as_str()?.into()))
+    }
+    pub fn save_pending_login(&self, pending: Option<(&str, &str, &str)>) -> Result<()> {
+        let path = self.dir.join("oauth_pending.json");
+        match pending {
+            Some((c, v, s)) => write_atomic(&path, serde_json::json!({ "client_id": c, "verifier": v, "state": s }).to_string().as_bytes()),
+            None => {
+                let _ = fs::remove_file(path);
+                Ok(())
+            }
+        }
+    }
+
     fn backup_path(&self, id: &str) -> Result<PathBuf> {
         Ok(self.dir.join("backups").join(format!("{}.json", valid_id(id)?)))
     }

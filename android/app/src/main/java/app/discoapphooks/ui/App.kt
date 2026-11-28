@@ -41,12 +41,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.discoapphooks.AppViewModel
 import app.discoapphooks.ui.theme.Dc
+import app.discoapphooks.ui.theme.themeBackground
 import app.discoapphooks.ui.theme.DiscordTheme
 import kotlinx.coroutines.launch
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     EDITOR("Éditeur", Icons.Rounded.EditNote),
-    BACKUPS("Sauvegardes", Icons.Rounded.Bookmarks),
+    // Backups live in the profile ("Vous" › Sauvegardes), not in a tab of their own
     YOU("Vous", Icons.Rounded.AccountCircle),
 }
 
@@ -56,7 +57,7 @@ fun DiscoAppRoot(vm: AppViewModel, onThemeApplied: (dark: Boolean, barColor: Int
     DiscordTheme(palette, vm.settings.fontScale, vm.settings.saturation) {
         val dc = Dc.c
         LaunchedEffect(palette, vm.settings.saturation) {
-            val c = dc.bgSecondaryAlt
+            val c = dc.flat
             onThemeApplied(palette.dark, android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()))
         }
         CompositionLocalProvider(LocalIssues provides vm.issues, LocalAppVm provides vm, LocalGuild provides vm.guild) {
@@ -64,7 +65,7 @@ fun DiscoAppRoot(vm: AppViewModel, onThemeApplied: (dark: Boolean, barColor: Int
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(dc.bgPrimary)
+                    .themeBackground(dc)
                     .systemBarsPadding()
                     .imePadding()
                     // the first touch / key press unlocks text field focus
@@ -173,7 +174,6 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                     onBack = if (section == Tab.YOU && settingsOpen) ({ settingsOpen = false }) else null,
                     onMenu = { menu = true },
                     onSend = { focusManager.clearFocus(); showSend = true },
-                    onNewBackup = { vm.saveBackup("Sauvegarde du ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date())}") },
                 )
             },
             bottomBar = {
@@ -184,7 +184,6 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
         ) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) {
                 when (section) {
-                    Tab.BACKUPS -> BackupsScreen(vm, onLoaded = { section = Tab.EDITOR })
                     Tab.YOU -> if (settingsOpen) SettingsScreen(vm, onEditTheme, settingsJump)
                         else ProfileScreen(vm, onOpenSettings = { settingsOpen = true }, onConnectBot = goToBots, onBackupLoaded = { section = Tab.EDITOR })
                     else -> if (wide) {
@@ -251,7 +250,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
 
 /** Discord mobile header: big bold title, round actions on the right. */
 @Composable
-private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onMenu: () -> Unit, onSend: () -> Unit, onNewBackup: () -> Unit) {
+private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onMenu: () -> Unit, onSend: () -> Unit) {
     val dc = Dc.c
     Column(Modifier.fillMaxWidth().background(dc.bgPrimary)) {
         Row(
@@ -266,7 +265,6 @@ private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onM
                 Text(
                     when (tab) {
                         Tab.EDITOR -> "Éditeur"
-                        Tab.BACKUPS -> "Sauvegardes"
                         Tab.YOU -> "Paramètres"
                     },
                     style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -286,7 +284,6 @@ private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onM
                         IconAction(Icons.AutoMirrored.Rounded.Send, "Envoyer", onSend, tint = dc.brandText, background = dc.brand)
                     }
                 }
-                Tab.BACKUPS -> IconAction(Icons.Rounded.Add, "Sauvegarder l'éditeur", onNewBackup, background = dc.bgSecondary)
                 Tab.YOU -> {}
             }
         }
@@ -428,7 +425,7 @@ private fun PreviewSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = dc.bgPrimary,
+        containerColor = dc.solid(dc.bgPrimary),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp).size(36.dp, 4.dp).clip(CircleShape).background(dc.interactive.copy(alpha = 0.4f)))

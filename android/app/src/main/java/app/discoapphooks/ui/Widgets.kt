@@ -225,7 +225,7 @@ fun DMenu(
     val dc = Dc.c
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        containerColor = dc.bgSecondaryAlt,
+        containerColor = dc.solid(dc.bgSecondaryAlt),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(width = 36.dp, height = 4.dp).clip(CircleShape).background(dc.interactive.copy(alpha = 0.4f)))

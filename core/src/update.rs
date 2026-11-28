@@ -202,6 +202,40 @@ pub fn check(source: &str, current: &str) -> Result<Option<UpdateInfo>> {
     Ok(parse_feed(&v).filter(|u| is_newer(&u.version, current)))
 }
 
+/// Releases feed of an `owner/repo` source: github.com's Atom feed is never
+/// cached and has no API rate limit, so it can be polled every few seconds.
+fn atom_url(source: &str) -> Option<String> {
+    let s = source.trim();
+    if s.contains("://") {
+        return None;
+    }
+    let (o, r) = s.split_once('/')?;
+    (!o.is_empty() && !r.is_empty() && !r.contains('/')).then(|| format!("https://github.com/{o}/{r}/releases.atom"))
+}
+
+/// Tag of the newest release in a GitHub releases Atom feed.
+pub fn parse_atom_latest(xml: &str) -> Option<String> {
+    let entry = &xml[xml.find("<entry")?..];
+    let id = &entry[entry.find("<id>")? + 4..];
+    let id = &id[..id.find("</id>")?];
+    // tag:github.com,2008:Repository/123456/<tag>
+    let rest = id.split_once("Repository/")?.1;
+    let tag = rest.split_once('/')?.1.trim();
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
+/// Cheap probe: the newest release tag, or `None` when the source isn't a
+/// GitHub repository (the caller then falls back to [`check`]).
+pub fn latest_tag(source: &str) -> Result<Option<String>> {
+    let Some(url) = atom_url(source) else { return Ok(None) };
+    let res = crate::webhook::agent().get(&url).set("Accept", "application/atom+xml").call();
+    match res {
+        Ok(r) => Ok(parse_atom_latest(&r.into_string()?)),
+        Err(ureq::Error::Status(code, _)) => Err(CoreError::Network(format!("Flux des versions : HTTP {code}"))),
+        Err(ureq::Error::Transport(t)) => Err(CoreError::Network(format!("Flux des versions : {t}"))),
+    }
+}
+
 /// Downloads `url` to `dest` through `dest.part` (readable while in
 /// progress, so the UI can show progress), then renames it.
 pub fn download(url: &str, dest: &str) -> Result<u64> {
@@ -257,6 +291,13 @@ pub fn check_for_update(source: String, current_version: String) -> Result<Optio
     check(&source, &current_version)
 }
 
+/// Network: call off the main thread. Newest published tag (GitHub sources
+/// only, `None` otherwise) — cheap enough to poll while the app is open.
+#[uniffi::export]
+pub fn latest_release_tag(source: String) -> Result<Option<String>> {
+    latest_tag(&source)
+}
+
 /// Network: call off the main thread. Returns the downloaded size.
 #[uniffi::export]
 pub fn download_update(url: String, dest_path: String) -> Result<u64> {
@@ -267,6 +308,24 @@ pub fn download_update(url: String, dest_path: String) -> Result<u64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn atom_feed_gives_newest_tag() {
+        let xml = r#"<?xml version="1.0"?><feed><id>tag:github.com,2008:https://github.com/o/r/releases</id>
+            <entry><id>tag:github.com,2008:Repository/1473469874/beta-0.10</id><title>x</title></entry>
+            <entry><id>tag:github.com,2008:Repository/1473469874/beta-0.9</id></entry></feed>"#;
+        assert_eq!(parse_atom_latest(xml).as_deref(), Some("beta-0.10"));
+        assert_eq!(parse_atom_latest("<feed></feed>"), None);
+        assert_eq!(atom_url("SafetyAdrien/DiscoAppHooks").as_deref(), Some("https://github.com/SafetyAdrien/DiscoAppHooks/releases.atom"));
+        assert_eq!(atom_url("https://example.com/manifest.json"), None);
+    }
+
+    #[test]
+    #[ignore = "network"]
+    fn reads_live_atom_feed() {
+        let tag = latest_tag("SafetyAdrien/DiscoAppHooks").unwrap().unwrap();
+        assert!(tag.starts_with("beta-"), "{tag}");
+    }
 
     #[test]
     fn bundled_changelog_is_valid_and_sorted() {

@@ -95,7 +95,11 @@ pub fn describe_discord_error(status: u16, body: &str) -> String {
     };
     let mut msg = match known {
         Some(k) => format!("{k} (code {code})"),
-        None => format!("{} (code {code})", get_str(&v, "message").unwrap_or("Erreur Discord")),
+        // OAuth2 errors carry error / error_description instead of message
+        None => format!(
+            "{} (code {code})",
+            get_str(&v, "message").or(get_str(&v, "error_description")).or(get_str(&v, "error")).unwrap_or("Erreur Discord")
+        ),
     };
     let mut details = vec![];
     if let Some(e) = v.get("errors") {
@@ -112,6 +116,8 @@ pub(crate) enum Body<'a> {
     None,
     Json(&'a Value),
     Multipart(&'a Value, &'a [UploadFile]),
+    /// application/x-www-form-urlencoded (OAuth2 token endpoint)
+    Form(&'a str),
 }
 
 fn build_multipart(payload: &Value, files: &[UploadFile]) -> Result<(String, Vec<u8>)> {
@@ -162,6 +168,7 @@ pub(crate) fn request_auth(method: &str, url: &str, body: Body, auth: Option<&st
             (Body::Json(v), _) => req.set("Content-Type", "application/json").send_string(&serde_json::to_string(v)?),
             (Body::Multipart(..), Some((ct, bytes))) => req.set("Content-Type", ct).send_bytes(bytes),
             (Body::Multipart(..), None) => unreachable!(),
+            (Body::Form(f), _) => req.set("Content-Type", "application/x-www-form-urlencoded").send_string(f),
         };
         match res {
             Ok(r) => {

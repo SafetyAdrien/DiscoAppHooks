@@ -114,7 +114,7 @@ fun ColorPickerDialog(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = dc.bgSecondaryAlt,
+        containerColor = dc.solid(dc.bgSecondaryAlt),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(36.dp, 4.dp).clip(CircleShape).background(dc.interactive.copy(alpha = 0.4f))) },
     ) {
@@ -199,7 +199,7 @@ fun ColorPickerDialog(
 private fun hueBrush() = Brush.horizontalGradient((0..6).map { Color.hsv(it * 60f % 360f, 1f, 1f) })
 
 @Composable
-private fun SvSquare(h: Float, s: Float, b: Float, onChange: (Float, Float) -> Unit) {
+internal fun SvSquare(h: Float, s: Float, b: Float, onChange: (Float, Float) -> Unit) {
     val hueColor = Color.hsv(h.coerceIn(0f, 359.9f), 1f, 1f)
     val latest by rememberUpdatedState(onChange)
     fun update(o: Offset, size: androidx.compose.ui.unit.IntSize) {
@@ -247,7 +247,7 @@ private fun GradientBar(fraction: Float, background: DrawScope.() -> Unit, onCha
 }
 
 @Composable
-private fun HueBar(h: Float, onChange: (Float) -> Unit) {
+internal fun HueBar(h: Float, onChange: (Float) -> Unit) {
     val brush = hueBrush()
     GradientBar(h / 360f, { drawRect(brush) }) { onChange((it * 360f).coerceAtMost(359.9f)) }
 }

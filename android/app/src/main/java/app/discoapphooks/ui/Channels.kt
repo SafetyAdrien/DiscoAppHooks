@@ -106,7 +106,7 @@ private fun ChannelSheet(guild: GuildData, selected: String?, onDismiss: () -> U
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = dc.bgSecondaryAlt,
+        containerColor = dc.solid(dc.bgSecondaryAlt),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(36.dp, 4.dp).clip(CircleShape).background(dc.interactive.copy(alpha = 0.4f))) },
     ) {

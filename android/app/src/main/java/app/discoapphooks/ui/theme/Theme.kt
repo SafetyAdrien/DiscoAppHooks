@@ -11,6 +11,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,7 +75,39 @@ data class DColors(
     val danger: Color,
     val warning: Color,
     val positive: Color,
-)
+    /** Gradient themes: stops of the app background (empty = solid bgPrimary). */
+    val gradient: List<Color> = emptyList(),
+    val gradientAngle: Float = 135f,
+) {
+    val isGradient: Boolean get() = gradient.isNotEmpty()
+
+    /**
+     * Opaque version of a surface colour. Gradient themes make page and bar
+     * surfaces translucent; sheets, menus and rings need a solid colour.
+     */
+    fun solid(c: Color): Color = if (isGradient) bgFloating else c
+
+    /** Colour for the system bars and anything that needs one flat colour. */
+    val flat: Color get() = gradient.firstOrNull() ?: bgSecondaryAlt
+}
+
+/** Draws the theme's background: its gradient (at its angle) or bgPrimary. */
+fun androidx.compose.ui.Modifier.themeBackground(dc: DColors): androidx.compose.ui.Modifier =
+    if (!dc.isGradient) this.then(androidx.compose.ui.Modifier.background(dc.bgPrimary))
+    else this.then(
+        androidx.compose.ui.Modifier.drawBehind {
+            val stops = if (dc.gradient.size == 1) listOf(dc.gradient[0], dc.gradient[0]) else dc.gradient
+            val rad = Math.toRadians(dc.gradientAngle.toDouble())
+            val dx = (kotlin.math.cos(rad) * size.width / 2).toFloat()
+            val dy = (kotlin.math.sin(rad) * size.height / 2).toFloat()
+            val c = center
+            drawRect(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    stops, start = androidx.compose.ui.geometry.Offset(c.x - dx, c.y - dy), end = androidx.compose.ui.geometry.Offset(c.x + dx, c.y + dy),
+                ),
+            )
+        },
+    )
 
 fun ThemeColors.toDColors(dark: Boolean, sat: Float = 1f): DColors {
     fun argb(v: UInt) = app.discoapphooks.ui.theme.argb(v).saturate(sat)
@@ -125,7 +159,12 @@ object Dc {
 
 @Composable
 fun DiscordTheme(palette: ThemePalette, previewScale: Float, saturation: Float = 1f, content: @Composable () -> Unit) {
-    val dc = remember(palette, saturation) { palette.colors.toDColors(palette.dark, saturation) }
+    val dc = remember(palette, saturation) {
+        palette.colors.toDColors(palette.dark, saturation).copy(
+            gradient = palette.background.map { argb(it).saturate(saturation) },
+            gradientAngle = palette.gradientAngle,
+        )
+    }
     val scheme = if (palette.dark) {
         darkColorScheme(
             primary = dc.brand, onPrimary = dc.brandText,

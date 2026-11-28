@@ -35,6 +35,8 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] 
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
+# SHA-256 for the OAuth2 PKCE challenge (already used by rustls)
+ring = "0.17"
 
 # Fast-to-build, small libraries for Android debug builds (the default dev
 # profile embeds ~60 MB of debug info per ABI).

@@ -647,12 +647,23 @@ impl Engine {
         let mut settings = lock(&self.inner).settings.clone();
         settings.account_client_id = Some(id.clone());
         self.update_settings(settings)?;
-        Ok(crate::account::authorize_url(&id))
+        let pkce = crate::account::new_pkce();
+        self.storage.save_pending_login(Some((&id, &pkce.verifier, &pkce.state)))?;
+        Ok(crate::account::authorize_url(&id, &pkce))
     }
 
     /// Network. Finishes the login from Discord's redirect URL.
     pub fn account_complete_login(&self, redirect_url: String) -> Result<crate::account::DiscordAccount> {
-        let (token, expires_in) = crate::account::parse_redirect(&redirect_url)?;
+        let (code, state) = crate::account::parse_redirect(&redirect_url)?;
+        let (client_id, verifier, expected) = self
+            .storage
+            .load_pending_login()
+            .ok_or_else(|| CoreError::Invalid("Aucune connexion en cours : appuie de nouveau sur « Se connecter avec Discord »".into()))?;
+        if state != expected {
+            return Err(CoreError::Invalid("Réponse de Discord inattendue (état différent) : recommence la connexion".into()));
+        }
+        let (token, expires_in) = crate::account::exchange_code(&client_id, &code, &verifier)?;
+        let _ = self.storage.save_pending_login(None);
         let account = crate::account::fetch_account(&token)?;
         let expires = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1200,6 +1211,29 @@ impl Engine {
         let mut s = self.settings();
         s.theme_id = custom.id.clone();
         s.custom_themes.push(custom);
+        self.update_settings(s)
+    }
+
+    /// Gradient theme built from the creator's choices, for the live preview.
+    pub fn preview_gradient_theme(&self, dark: bool, colors: Vec<u32>, angle: f32, intensity: f32) -> ThemePalette {
+        theme::gradient_palette("draft", "Aperçu", dark, &colors, angle, intensity, false)
+    }
+
+    /// Saves a gradient theme (new, or replacing `id`) and selects it.
+    pub fn save_gradient_theme(&self, id: Option<String>, name: String, dark: bool, colors: Vec<u32>, angle: f32, intensity: f32) -> Result<Settings> {
+        if colors.is_empty() {
+            return Err(CoreError::Invalid("Choisis au moins une couleur".into()));
+        }
+        let mut s = self.settings();
+        let id = id.filter(|i| s.custom_themes.iter().any(|t| &t.id == i)).unwrap_or_else(|| format!("custom-{}", random_key(8)));
+        let name = if name.trim().is_empty() { "Mon thème".to_string() } else { name.trim().to_string() };
+        let palette = theme::gradient_palette(&id, &name, dark, &colors, angle, intensity, false);
+        match s.custom_themes.iter_mut().find(|t| t.id == id) {
+            Some(slot) => *slot = palette,
+            None => s.custom_themes.push(palette),
+        }
+        s.theme_id = id;
+        s.follow_system = false;
         self.update_settings(s)
     }
 

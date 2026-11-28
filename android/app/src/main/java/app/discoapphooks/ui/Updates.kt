@@ -60,9 +60,12 @@ fun UpdateBanner(vm: AppViewModel, onOpen: () -> Unit, modifier: Modifier = Modi
     // keep the last content while the exit animation runs
     var shown by remember { mutableStateOf(banner) }
     if (banner != null) shown = banner
+    // "Mis à jour" fades away on its own; "Mise à jour disponible" stays until
+    // the user taps or closes it (it is announced only once per version, and
+    // may arrive behind a sheet or while the user looks elsewhere).
     LaunchedEffect(banner) {
-        if (banner != null) {
-            delay(if (banner is AppViewModel.Banner.Installed) 7000 else 12000)
+        if (banner is AppViewModel.Banner.Installed) {
+            delay(7000)
             if (vm.banner == banner) vm.banner = null
         }
     }

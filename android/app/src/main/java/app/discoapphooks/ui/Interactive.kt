@@ -343,7 +343,7 @@ fun DiscordModal(modal: JsonObject, appName: String, appAvatar: String?, onDismi
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = dc.bgPrimary,
+        containerColor = dc.solid(dc.bgPrimary),
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
         dragHandle = null,
     ) {

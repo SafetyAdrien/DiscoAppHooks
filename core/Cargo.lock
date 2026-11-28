@@ -325,6 +325,7 @@ dependencies = [
  "base64",
  "fancy-regex",
  "fastrand",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

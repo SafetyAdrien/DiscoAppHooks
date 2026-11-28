@@ -56,6 +56,99 @@ pub struct ThemePalette {
     /// Built-in palettes cannot be edited or deleted.
     pub builtin: bool,
     pub colors: ThemeColors,
+    /// Gradient themes: the colours chosen (empty = solid theme)
+    #[serde(default)]
+    pub gradient: Vec<u32>,
+    /// Gradient direction, degrees (0 = left → right, 90 = top → bottom)
+    #[serde(default = "default_angle")]
+    pub gradient_angle: f32,
+    /// How strongly the colours tint the theme, 0 – 1
+    #[serde(default)]
+    pub intensity: f32,
+    /// Stops of the app background gradient (empty = plain bg_primary)
+    #[serde(default)]
+    pub background: Vec<u32>,
+}
+
+fn default_angle() -> f32 {
+    135.0
+}
+
+/// Linear blend of two opaque ARGB colours (t = 0 → a, 1 → b).
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |c: u32, s: u32| ((c >> s) & 0xFF) as f32;
+    let m = |s: u32| ((ch(a, s) * (1.0 - t) + ch(b, s) * t).round() as u32) << s;
+    0xFF00_0000 | m(16) | m(8) | m(0)
+}
+
+/// Builds a gradient theme: the app background is a gradient of the chosen
+/// colours blended into the base (dark or light) background; surfaces are
+/// translucent so the gradient shows through, floating ones stay opaque.
+pub fn gradient_palette(id: &str, name: &str, dark: bool, colors: &[u32], angle: f32, intensity: f32, builtin: bool) -> ThemePalette {
+    let base = if dark { self::dark() } else { light() };
+    let colors: Vec<u32> = colors.iter().map(|c| c | 0xFF00_0000).take(5).collect();
+    let intensity = intensity.clamp(0.0, 1.0);
+    let k = if dark { 0.15 + 0.55 * intensity } else { 0.15 + 0.6 * intensity };
+    let stops: Vec<u32> = colors.iter().map(|c| mix(base.bg_primary, *c, k)).collect();
+    let avg = if stops.is_empty() {
+        base.bg_primary
+    } else {
+        let n = stops.len() as u32;
+        let ch = |s: u32| stops.iter().map(|c| (c >> s) & 0xFF).sum::<u32>() / n;
+        0xFF00_0000 | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+    };
+    let c = if dark {
+        ThemeColors {
+            bg_primary: 0x0000_0000,
+            bg_secondary: 0x29FF_FFFF,
+            bg_secondary_alt: 0x59000000,
+            bg_tertiary: 0x40000000,
+            bg_floating: mix(base.bg_floating, avg, 0.55),
+            bg_modifier_hover: 0x1FFF_FFFF,
+            bg_modifier_selected: 0x33FF_FFFF,
+            input_bg: 0x40000000,
+            border: 0x24FF_FFFF,
+            divider: 0x1FFF_FFFF,
+            button_secondary: 0x33FF_FFFF,
+            embed_bg: 0x40000000,
+            code_bg: 0x4D000000,
+            code_border: 0x24FF_FFFF,
+            spoiler_bg: 0x66000000,
+            timestamp_bg: 0x33FF_FFFF,
+            ..base
+        }
+    } else {
+        ThemeColors {
+            bg_primary: 0x0000_0000,
+            bg_secondary: 0x99FF_FFFF,
+            bg_secondary_alt: 0x80FF_FFFF,
+            bg_tertiary: 0x1A00_0000,
+            bg_floating: mix(base.bg_floating, avg, 0.35),
+            bg_modifier_hover: 0x1400_0000,
+            bg_modifier_selected: 0x2600_0000,
+            input_bg: 0x99FF_FFFF,
+            border: 0x1F00_0000,
+            divider: 0x1A00_0000,
+            button_secondary: 0x1F00_0000,
+            embed_bg: 0x80FF_FFFF,
+            code_bg: 0x99FF_FFFF,
+            code_border: 0x1F00_0000,
+            timestamp_bg: 0x1F00_0000,
+            ..base
+        }
+    };
+    ThemePalette {
+        id: id.into(),
+        name: name.into(),
+        dark,
+        builtin,
+        colors: c,
+        gradient: colors,
+        gradient_angle: angle.rem_euclid(360.0),
+        intensity,
+        background: stops,
+    }
 }
 
 const BLURPLE: u32 = 0xFF5865F2;
@@ -277,8 +370,15 @@ pub fn builtin_palettes() -> Vec<ThemePalette> {
         dark,
         builtin: true,
         colors,
+        gradient: vec![],
+        gradient_angle: default_angle(),
+        intensity: 0.0,
+        background: vec![],
     };
-    vec![
+    let g = |id: &str, name: &str, dark: bool, colors: &[u32], angle: f32, intensity: f32| {
+        gradient_palette(id, name, dark, colors, angle, intensity, true)
+    };
+    let mut all = vec![
         p("light", "Light", false, light()),
         p("ash", "Ash", true, ash()),
         p("dark", "Dark", true, dark()),
@@ -287,7 +387,25 @@ pub fn builtin_palettes() -> Vec<ThemePalette> {
         p("sakura", "Sakura", false, sakura()),
         p("noir", "Noir", true, noir()),
         p("midnight", "Minuit", true, midnight_blurple()),
-    ]
+    ];
+    // Gradient themes
+    all.extend([
+        g("g-sunset", "Coucher de soleil", true, &[0xFF3B1C5A, 0xFFA23E6E, 0xFFE8894A], 135.0, 0.75),
+        g("g-forest", "Forêt", true, &[0xFF173B2A, 0xFF2F6B45, 0xFF6E8A3E], 160.0, 0.7),
+        g("g-blurple", "Minuit blurple", true, &[0xFF1D1F5C, 0xFF4049C9, 0xFF7A45C9], 140.0, 0.75),
+        g("g-mars", "Mars", true, &[0xFF4A1818, 0xFFA3402C, 0xFFD06A3E], 150.0, 0.7),
+        g("g-sea", "Fond marin", true, &[0xFF0F3346, 0xFF1F6B80, 0xFF34A39A], 160.0, 0.7),
+        g("g-storm", "Orage rétro", true, &[0xFF2B3150, 0xFF55628C, 0xFF9AA6C4], 135.0, 0.6),
+        g("g-strawberry", "Limonade fraise", true, &[0xFF6B1F45, 0xFFC94F78, 0xFFEFAE45], 135.0, 0.75),
+        g("g-aurora", "Aurore", true, &[0xFF0E3A4A, 0xFF22907A, 0xFF7A55C2], 120.0, 0.7),
+        g("g-sepia", "Sépia", true, &[0xFF3A2A1C, 0xFF7A5A3A], 160.0, 0.6),
+        g("g-citrus", "Agrumes", false, &[0xFFFFC98A, 0xFFFFEDA0, 0xFFC9F0B0], 135.0, 0.75),
+        g("g-hanami", "Hanami", false, &[0xFFF6BED3, 0xFFF4E3C3, 0xFFC6E8CF], 135.0, 0.75),
+        g("g-sunrise", "Lever du soleil", false, &[0xFFF7C9A8, 0xFFF0B3CF, 0xFFC9BFF2], 135.0, 0.75),
+        g("g-lofi", "LoFi", false, &[0xFFC2D8F5, 0xFFDCCFF5, 0xFFF5DFC6], 135.0, 0.75),
+        g("g-desert", "Désert", false, &[0xFFEBCFA6, 0xFFD4B48A], 160.0, 0.7),
+    ]);
+    all
 }
 
 /// Ids of themes that existed in earlier versions of the app.
@@ -306,6 +424,10 @@ pub fn derive_custom(base: &ThemePalette, name: &str) -> ThemePalette {
         dark: base.dark,
         builtin: false,
         colors: base.colors.clone(),
+        gradient: base.gradient.clone(),
+        gradient_angle: base.gradient_angle,
+        intensity: base.intensity,
+        background: base.background.clone(),
     }
 }
 
@@ -322,5 +444,19 @@ mod tests {
             assert!(ids.iter().any(|i| i == base));
         }
         assert_eq!(super::onyx().bg_primary, 0xFF000000);
+        assert!(p.iter().filter(|t| !t.background.is_empty()).count() >= 10);
+    }
+
+    #[test]
+    fn gradient_themes_are_see_through_with_opaque_sheets() {
+        let t = super::gradient_palette("x", "X", true, &[0xFF0000, 0x0000FF], 90.0, 1.0, false);
+        assert_eq!(t.background.len(), 2);
+        assert_eq!(t.colors.bg_primary >> 24, 0, "page background shows the gradient");
+        assert_eq!(t.colors.bg_floating >> 24, 0xFF, "sheets stay opaque");
+        // intensity 0 stays close to the base background
+        let faint = super::gradient_palette("y", "Y", true, &[0xFFFF0000], 0.0, 0.0, false);
+        let strong = super::gradient_palette("z", "Z", true, &[0xFFFF0000], 0.0, 1.0, false);
+        assert!((strong.background[0] >> 16 & 0xFF) > (faint.background[0] >> 16 & 0xFF));
+        assert_eq!(super::gradient_palette("a", "A", false, &[0xFF00FF00], 450.0, 0.5, false).gradient_angle, 90.0);
     }
 }

@@ -292,7 +292,7 @@ fun SendSheet(vm: AppViewModel, onDismiss: () -> Unit, onAddTarget: () -> Unit) 
     var useBot by remember { mutableStateOf(vm.targets.isEmpty() && botDest != null) }
     ModalBottomSheet(
         onDismissRequest = { if (!vm.sending) { vm.clearSendRows(); onDismiss() } },
-        sheetState = sheet, containerColor = dc.bgPrimary,
+        sheetState = sheet, containerColor = dc.solid(dc.bgPrimary),
     ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 32.dp),
