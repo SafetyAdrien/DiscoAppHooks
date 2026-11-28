@@ -150,11 +150,7 @@ fun AboutGroup(vm: AppViewModel, highlight: Boolean) {
             ChangelogList(vm.changelog)
             MenuDivider()
             SettingsRow("Recharger l'exemple", Icons.Rounded.AutoAwesome, onClick = { vm.loadExample(); vm.toast("Exemple rechargé dans l'éditeur") })
-            MenuDivider()
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Hint("Cœur en Rust (modèle, validation, markdown, réseau via rustls), interface Jetpack Compose au design Discord.")
-                Hint("Format de données, règles markdown et limites portés depuis Discohook (AGPL-3.0) : cette application l'est aussi. Non affilié à Discord Inc. ni à Discohook.")
-            }
+
         }
     }
 }

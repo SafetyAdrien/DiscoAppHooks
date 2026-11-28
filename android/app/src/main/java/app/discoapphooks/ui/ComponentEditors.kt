@@ -10,6 +10,15 @@ import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -199,7 +208,7 @@ private fun SectionEditor(vm: AppViewModel, p: String, c: JsonObject, data: Json
     val acc = c.child("accessory")
     SectionTitle("Accessoire")
     Segmented(
-        listOf(CT.THUMBNAIL to "Miniature", CT.BUTTON to "Bouton"), acc?.int("type"),
+        listOf(CT.THUMBNAIL to "Miniature", CT.BUTTON to "Bouton"), acc?.int("type"), shape = ComponentShape, onSelect =
         { t -> if (t != acc?.int("type")) vm.setJson("$p/accessory", uniffi.discohook_core.templateJson(if (t == CT.THUMBNAIL) "thumbnail" else "button_link")) },
     )
     when (acc?.int("type")) {
@@ -314,11 +323,8 @@ private fun withStyle(b: JsonObject, style: Int): JsonObject {
 fun ButtonFields(vm: AppViewModel, p: String, b: JsonObject) {
     val dc = Dc.c
     val style = b.int("style") ?: BS.SECONDARY
-    Segmented(
-        listOf(BS.PRIMARY to "Primaire", BS.SECONDARY to "Secondaire", BS.SUCCESS to "Succès", BS.DANGER to "Danger", BS.LINK to "Lien"),
-        style, { vm.setObject(p, withStyle(b, it)) },
-        colorFor = { s -> when (s) { BS.PRIMARY -> dc.brand; BS.SUCCESS -> dc.btnSuccess; BS.DANGER -> dc.btnDanger; else -> dc.btnSecondary } },
-    )
+    FieldLabel("Type de bouton")
+    ButtonStylePicker(style) { vm.setObject(p, withStyle(b, it)) }
     PathField(vm, "$p/label", b.str("label"), "Libellé", maxLength = vm.limits.buttonLabel.toInt())
     EmojiField(vm, "$p/emoji", b.child("emoji"))
     if (style == BS.LINK) {
@@ -334,6 +340,7 @@ fun ButtonFields(vm: AppViewModel, p: String, b: JsonObject) {
 /** Unicode emoji, `<:name:id>` / `<a:name:id>` or a bare id. */
 @Composable
 fun EmojiField(vm: AppViewModel, path: String, emoji: JsonObject?) {
+    var picking by remember { mutableStateOf(false) }
     val current = emoji?.let { e ->
         e.str("id")?.let { id -> "<${if (e.bool("animated") == true) "a" else ""}:${e.str("name") ?: "_"}:$id>" } ?: e.str("name")
     } ?: ""
@@ -353,8 +360,15 @@ fun EmojiField(vm: AppViewModel, path: String, emoji: JsonObject?) {
             }
         },
         "Emoji", placeholder = "😀 ou <:nom:id>", error = issueAt(path),
-        leading = emoji?.let { { EmojiView(it, 20.dp) } },
+        // server emojis show their image next to their `<:name:id>` code
+        leading = emoji?.takeIf { it.str("id") != null }?.let { { EmojiView(it, 20.dp) } },
+        trailing = { IconAction(Icons.Rounded.AddReaction, "Choisir un emoji", { picking = true }, size = 32.dp) },
     )
+    if (picking) {
+        EmojiPickerSheet(vm, { picking = false }, onClear = if (emoji != null) ({ vm.remove(path) }) else null) { e ->
+            vm.setObject(path, e.toJson()); picking = false
+        }
+    }
 }
 
 private val selectKinds = listOf(
@@ -365,7 +379,7 @@ private val selectKinds = listOf(
 @Composable
 private fun SelectFields(vm: AppViewModel, p: String, s: JsonObject) {
     val type = s.int("type")
-    Segmented(selectKinds, type, { t ->
+    Segmented(selectKinds, type, shape = ComponentShape, onSelect = { t ->
         if (t != type) {
             var o = s.with("type" to jnum(t)).without("default_values")
             o = if (t == CT.STRING_SELECT) {
@@ -413,3 +427,37 @@ private fun NumberField(vm: AppViewModel, path: String, value: Long?, label: Str
         label, modifier = modifier, keyboardType = KeyboardType.Number, placeholder = "1", error = issueAt(path),
     )
 }
+
+/**
+ * Button types shown as the real Discord buttons they produce: same
+ * colours, 8 px corners, 32 dp height and light border as in Discord /
+ * Discohook. The chosen one is outlined.
+ */
+@Composable
+fun ButtonStylePicker(selected: Int, onSelect: (Int) -> Unit) {
+    val dc = Dc.c
+    val styles = listOf(BS.PRIMARY to "Primaire", BS.SECONDARY to "Secondaire", BS.SUCCESS to "Succès", BS.DANGER to "Danger", BS.LINK to "Lien")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((style, label) in styles) {
+            val sel = style == selected
+            val bg = when (style) { BS.PRIMARY -> dc.brand; BS.SUCCESS -> dc.btnSuccess; BS.DANGER -> dc.btnDanger; else -> dc.btnSecondary }
+            val fg = if (style == BS.SECONDARY || style == BS.LINK) dc.header else Color.White
+            // Selection ring around the button, outside its own 8 px shape
+            Box(
+                Modifier.border(2.dp, if (sel) dc.header else Color.Transparent, RoundedCornerShape(11.dp)).padding(3.dp),
+            ) {
+                Row(
+                    Modifier.heightIn(min = 32.dp).clip(ComponentShape).background(bg)
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), ComponentShape)
+                        .clickable { onSelect(style) }.padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (sel) { Icon(Icons.Rounded.Check, null, tint = fg, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)) }
+                    Text(label, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    if (style == BS.LINK) { Spacer(Modifier.width(6.dp)); Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = fg, modifier = Modifier.size(14.dp)) }
+                }
+            }
+        }
+    }
+}
+

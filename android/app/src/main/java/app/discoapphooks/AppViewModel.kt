@@ -184,6 +184,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** JSON a bot sends to open the modal of a button. */
     fun modalResponseJson(buttonPath: String): String = runCatching { engine.modalResponseJson(buttonPath) }.getOrDefault("{}")
 
+    /** Server whose emojis the picker shows: the webhook's (read with the bot), else the bot's. */
+    val emojiGuild: GuildData? get() = guild ?: botGuild
+
+    /** Custom emojis already present in the messages (`<:name:id>` or emoji objects). */
+    fun documentEmojis(): List<uniffi.discohook_core.GuildEmoji> {
+        val out = LinkedHashMap<String, uniffi.discohook_core.GuildEmoji>()
+        val re = Regex("<(a)?:(\\w{2,32}):(\\d{15,21})>")
+        fun walk(e: kotlinx.serialization.json.JsonElement, key: String?) {
+            when (e) {
+                is JsonObject -> {
+                    if (key == "emoji") e.str("id")?.let { id -> out[id] = uniffi.discohook_core.GuildEmoji(id, e.str("name") ?: "emoji", e.bool("animated") == true) }
+                    for ((k, v) in e) walk(v, k)
+                }
+                is kotlinx.serialization.json.JsonArray -> e.forEach { walk(it, key) }
+                is kotlinx.serialization.json.JsonPrimitive -> if (e.isString) re.findAll(e.content).forEach { m ->
+                    out[m.groupValues[3]] = uniffi.discohook_core.GuildEmoji(m.groupValues[3], m.groupValues[2], m.groupValues[1].isNotEmpty())
+                }
+                else -> {}
+            }
+        }
+        walk(doc, null)
+        return out.values.toList()
+    }
+
     /** Name and avatar Discord will show: the enabled webhook, else the bot. */
     data class Profile(val name: String, val avatarUrl: String?)
     val previewProfile: Profile

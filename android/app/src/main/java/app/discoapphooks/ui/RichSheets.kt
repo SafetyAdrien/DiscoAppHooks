@@ -488,42 +488,82 @@ private fun ManualMention(pick: (String) -> Unit) {
 // ══ emojis ═══════════════════════════════════════════════════════════════
 
 private val categoryIcons = mapOf(
-    "server" to Icons.Rounded.Dns, "people" to Icons.Rounded.EmojiEmotions, "nature" to Icons.Rounded.Pets,
+    "server" to Icons.Rounded.Dns, "used" to Icons.Rounded.History, "people" to Icons.Rounded.EmojiEmotions, "nature" to Icons.Rounded.Pets,
     "food" to Icons.Rounded.LunchDining, "activities" to Icons.Rounded.SportsSoccer, "travel" to Icons.Rounded.DirectionsCar,
     "objects" to Icons.Rounded.Lightbulb, "symbols" to Icons.Rounded.EmojiSymbols, "flags" to Icons.Rounded.Flag,
 )
 
 private val catalog: List<EmojiCategory> by lazy { emojiCatalog() }
 
+/** Emoji picked: unicode (no [id]) or a custom server emoji. */
+data class PickedEmoji(val name: String, val id: String? = null, val animated: Boolean = false) {
+    /** As typed in a message. */
+    val text: String get() = if (id != null) customEmoji(name, id, animated) else name
+    /** As a component's / poll answer's `emoji` object. */
+    fun toJson(): JsonObject = if (id != null) JsonObject(mapOf("id" to jstr(id), "name" to jstr(name), "animated" to jbool(animated)))
+    else JsonObject(mapOf("name" to jstr(name)))
+}
+
+/** Opens Intégrations › Bot Discord (provided by the main screen). */
+val LocalConnectBot = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** Emoji sheet of the writing tools: inserts at the cursor. */
 @Composable
-fun EmojiSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
+fun EmojiSheet(vm: AppViewModel, field: ActiveField, onConnectBot: (() -> Unit)? = null, onDismiss: () -> Unit) {
+    EmojiPickerSheet(vm, onDismiss, onConnectBot = onConnectBot) { e ->
+        field.insert(e.text)
+        onDismiss()
+        field.focus()
+    }
+}
+
+/**
+ * Emoji picker: the server's own emojis (read with the bot: Discord does
+ * not give them to webhooks), custom emojis already used in the messages,
+ * then every standard emoji by category, with search.
+ */
+@Composable
+fun EmojiPickerSheet(
+    vm: AppViewModel,
+    onDismiss: () -> Unit,
+    onClear: (() -> Unit)? = null,
+    onConnectBot: (() -> Unit)? = LocalConnectBot.current,
+    onPick: (PickedEmoji) -> Unit,
+) {
     val dc = Dc.c
     var query by remember { mutableStateOf("") }
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
-    fun pick(text: String) {
-        field.insert(text)
-        onDismiss()
-        field.focus()
-    }
-    val guildEmojis = vm.guild?.emojis.orEmpty()
+    val server = vm.emojiGuild
+    val guildEmojis = server?.emojis.orEmpty()
+    val used = remember(vm.doc, guildEmojis) { vm.documentEmojis().filter { u -> guildEmojis.none { it.id == u.id } } }
     // index of each category header in the grid
-    val sections = remember(guildEmojis) {
+    val sections = remember(guildEmojis, used) {
         val out = mutableListOf<Pair<String, String>>()
-        if (guildEmojis.isNotEmpty()) out += "server" to (vm.guild?.name ?: "Serveur")
+        if (guildEmojis.isNotEmpty()) out += "server" to (server?.name ?: "Serveur")
+        if (used.isNotEmpty()) out += "used" to "Dans tes messages"
         catalog.forEach { out += it.id to it.name }
         out
     }
-    val headerIndex = remember(sections) {
-        var idx = 0
+    val botCard = !vm.hasBot
+    val headerIndex = remember(sections, botCard) {
+        var idx = if (botCard) 1 else 0
         val map = mutableMapOf<String, Int>()
         if (guildEmojis.isNotEmpty()) { map["server"] = idx; idx += 1 + guildEmojis.size }
+        if (used.isNotEmpty()) { map["used"] = idx; idx += 1 + used.size }
         catalog.forEach { map[it.id] = idx; idx += 1 + it.emojis.size }
         map
     }
+    fun pick(e: PickedEmoji) = onPick(e)
     SheetFrame(onDismiss) {
-        DField(query, { query = it }, null, placeholder = "Rechercher un emoji (:smile:)",
-            leading = { Icon(Icons.Rounded.Search, null, tint = dc.muted, modifier = Modifier.size(20.dp)) })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            DField(query, { query = it }, null, Modifier.weight(1f), placeholder = "Rechercher un emoji (:smile:)",
+                leading = { Icon(Icons.Rounded.Search, null, tint = dc.muted, modifier = Modifier.size(20.dp)) })
+            if (onClear != null) {
+                Spacer(Modifier.width(8.dp))
+                DButton("Aucun", { onClear(); onDismiss() }, kind = BtnKind.SECONDARY, small = true)
+            }
+        }
         Spacer(Modifier.height(10.dp))
         if (query.isBlank()) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -535,23 +575,38 @@ fun EmojiSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
         }
+        val q = query.trim(':', ' ').lowercase()
         val results = remember(query) { if (query.isBlank()) emptyList() else searchEmojis(query, 120u) }
-        val serverResults = guildEmojis.filter { query.isNotBlank() && it.name.lowercase().contains(query.trim(':', ' ').lowercase()) }
+        val customResults = (guildEmojis + used).filter { q.isNotEmpty() && it.name.lowercase().contains(q) }
         LazyVerticalGrid(GridCells.Adaptive(48.dp), state = grid, contentPadding = PaddingValues(bottom = 24.dp)) {
             if (query.isNotBlank()) {
-                items(serverResults, key = { "g" + it.id }) { e -> CustomEmojiCell(e.id, e.name, e.animated) { pick(customEmoji(e.name, e.id, e.animated)) } }
-                items(results, key = { "s" + it.emoji }) { e -> EmojiCell(e.emoji) { pick(e.emoji) } }
-                if (results.isEmpty() && serverResults.isEmpty()) {
+                items(customResults, key = { "c" + it.id }) { e -> CustomEmojiCell(e.id, e.name, e.animated) { pick(PickedEmoji(e.name, e.id, e.animated)) } }
+                items(results, key = { "s" + it.emoji }) { e -> EmojiCell(e.emoji) { pick(PickedEmoji(e.emoji)) } }
+                if (results.isEmpty() && customResults.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { Hint("Aucun emoji trouvé.", Modifier.padding(12.dp)) }
                 }
             } else {
+                if (botCard) item(span = { GridItemSpan(maxLineSpan) }, key = "bot-card") {
+                    Column(
+                        Modifier.padding(bottom = 6.dp).fillMaxWidth().clip(Shapes.lg).background(dc.bgSecondary).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Emojis de ton serveur", color = dc.header, fontWeight = FontWeight.Bold)
+                        Hint("Discord ne donne pas la liste des emojis d'un serveur aux webhooks : connecte ton bot (membre du serveur) pour les voir ici. Ceux déjà présents dans tes messages restent disponibles.")
+                        if (onConnectBot != null) DButton("Connecter un bot", { onDismiss(); onConnectBot() }, small = true, icon = Icons.Rounded.SmartToy)
+                    }
+                }
                 if (guildEmojis.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "h-server") { EmojiHeader(vm.guild?.name ?: "Serveur") }
-                    items(guildEmojis, key = { "g" + it.id }) { e -> CustomEmojiCell(e.id, e.name, e.animated) { pick(customEmoji(e.name, e.id, e.animated)) } }
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "h-server") { EmojiHeader(server?.name ?: "Serveur") }
+                    items(guildEmojis, key = { "g" + it.id }) { e -> CustomEmojiCell(e.id, e.name, e.animated) { pick(PickedEmoji(e.name, e.id, e.animated)) } }
+                }
+                if (used.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "h-used") { EmojiHeader("Dans tes messages") }
+                    items(used, key = { "u" + it.id }) { e -> CustomEmojiCell(e.id, e.name, e.animated) { pick(PickedEmoji(e.name, e.id, e.animated)) } }
                 }
                 for (cat in catalog) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "h-" + cat.id) { EmojiHeader(cat.name) }
-                    items(cat.emojis, key = { "e" + cat.id + it.emoji }) { e -> EmojiCell(e.emoji) { pick(e.emoji) } }
+                    items(cat.emojis, key = { "e" + cat.id + it.emoji }) { e -> EmojiCell(e.emoji) { pick(PickedEmoji(e.emoji)) } }
                 }
             }
         }

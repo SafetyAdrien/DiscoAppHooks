@@ -859,6 +859,8 @@ fun <T> Segmented(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     colorFor: ((T) -> Color)? = null,
+    /** Pills by default; [ComponentShape] for Discord component choices. */
+    shape: Shape = CircleShape,
 ) {
     val dc = Dc.c
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -867,7 +869,7 @@ fun <T> Segmented(
             val active = colorFor?.invoke(value) ?: dc.brand
             Box(
                 Modifier
-                    .clip(CircleShape)
+                    .clip(shape)
                     .background(if (sel) active else dc.btnSecondary)
                     .clickable { onSelect(value) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),

@@ -188,8 +188,9 @@ fun MessagePreview(
                 if (edited) Text("(modifié)", color = dc.muted, fontSize = (10 * scale).sp)
                 MessageAttachments(data, resolver, v2)
                 if (!v2) {
-                    EmbedList(data.arr("embeds"), resolver, scale)
+                    // A poll sits above the embeds
                     data.child("poll")?.let { PollPreview(it, scale) }
+                    EmbedList(data.arr("embeds"), resolver, scale)
                     for (row in data.arr("components")) ActionRowPreview(row, scale)
                 } else {
                     for (c in data.arr("components")) V2Component(c, resolver, scale)
@@ -540,6 +541,7 @@ fun ButtonPreview(b: JsonObject, scale: Float) {
             .heightIn(min = 32.dp)
             .clip(ComponentShape)
             .background(if (disabled) bg.copy(alpha = 0.5f) else bg)
+            .border(1.dp, Color.White.copy(alpha = 0.08f), ComponentShape)
             .clickable(enabled = !disabled && (style == BS.LINK || modal != null)) {
                 if (style == BS.LINK) b.str("url")?.let { runCatching { uri.openUri(it) } } else modal?.let(openModal)
             }

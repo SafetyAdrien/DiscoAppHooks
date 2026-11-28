@@ -1,6 +1,18 @@
 {
   "versions": [
     {
+      "version": "beta-0.6",
+      "date": "2026-11-28",
+      "title": "Emojis du serveur, vrais boutons Discord et nouveau pied de page",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Sélecteur d'emojis pour les boutons, les options de menus et les réponses de sondage : emojis de ton serveur (via ton bot), emojis personnalisés déjà utilisés dans tes messages, et tous les emojis classiques avec recherche." },
+        { "kind": "change", "text": "Un sondage s'affiche au-dessus des embeds, dans l'aperçu comme dans l'éditeur." },
+        { "kind": "visual", "text": "Le choix du type de bouton montre les vrais boutons Discord (coins de 8 px, 32 px de haut, fine bordure claire, comme Discord et Discohook) ; les choix de menus déroulants et d'accessoires prennent la même forme." },
+        { "kind": "visual", "text": "Nouveau pied de page centré dans l'éditeur et dans Vous : icône, version, liens GitHub / Nouveautés / Licence et crédits." }
+      ]
+    },
+    {
       "version": "beta-0.5",
       "date": "2026-11-27",
       "title": "Ton bot publie pour de vrai",

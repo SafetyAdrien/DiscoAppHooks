@@ -81,7 +81,8 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier, revealConnection
     LazyColumn(
         modifier.fillMaxSize().background(dc.bgPrimary),
         state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+        // bottom room so the end of the list can scroll above the preview bubble
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (vm.errorCount + vm.warningCount > 0) item(key = "issues") { IssuesBanner(vm) }
@@ -104,20 +105,10 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier, revealConnection
                 enabled = messages.size < vm.limits.messages.toInt(),
             )
         }
-        item(key = "credits") { Credits() }
+        item(key = "credits") { AppFooter(vm, full = false) }
     }
 }
 
-@Composable
-private fun Credits() {
-    val dc = Dc.c
-    Column(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        HorizontalDivider(color = dc.divider)
-        Spacer(Modifier.height(12.dp))
-        Hint("DiscoAppHooks · cœur en Rust, interface Jetpack Compose")
-        Hint("Inspiré de Discohook (discohook.app) · AGPL-3.0")
-    }
-}
 
 /** Human readable location of an issue path. */
 fun describePath(path: String): String {
@@ -509,8 +500,8 @@ fun MessageEditor(vm: AppViewModel, index: Int, m: JsonObject, count: Int, handl
         ThreadBox(vm, m, base, data)
         FilesBox(vm, index, m.key, d, data)
         if (!v2) {
-            EmbedsSection(vm, d, data)
             PollBox(vm, m.key, d, data)
+            EmbedsSection(vm, d, data)
             ActionRowsV1Section(vm, d, data)
         } else {
             ComponentsV2Section(vm, d, data)

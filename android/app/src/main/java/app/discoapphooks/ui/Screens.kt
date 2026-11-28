@@ -284,6 +284,7 @@ fun SettingsScreen(vm: AppViewModel, onEditTheme: (String) -> Unit, jump: Pair<S
             }
         }
         item(key = "about") { AboutGroup(vm, highlight == "about") }
+        item(key = "footer") { AppFooter(vm, full = true) }
     }
     if (creating) {
         var name by remember { mutableStateOf("Mon thème") }

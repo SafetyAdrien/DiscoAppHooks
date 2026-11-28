@@ -193,21 +193,24 @@ fun PollBox(vm: AppViewModel, key: String, d: String, data: JsonObject) {
     }
 }
 
-/** Small emoji input: unicode emoji or `<:name:id>`. */
+/** Emoji of a poll answer: tap to pick (server emojis, used ones, all emojis). */
 @Composable
 private fun EmojiInput(vm: AppViewModel, path: String, emoji: JsonObject?, modifier: Modifier) {
-    val current = emoji?.let { e -> e.str("id")?.let { "<:${e.str("name") ?: "_"}:$it>" } ?: e.str("name") }.orEmpty()
-    DField(
-        current, { t ->
-            val v = t.trim()
-            val custom = Regex("^<(a)?:(\\w+):(\\d+)>$").find(v)
-            when {
-                v.isEmpty() -> vm.remove(path)
-                custom != null -> vm.setObject(path, JsonObject(mapOf("id" to jstr(custom.groupValues[3]), "name" to jstr(custom.groupValues[2]))))
-                else -> vm.setObject(path, JsonObject(mapOf("name" to jstr(v))))
-            }
-        }, null, modifier, placeholder = "😀",
-    )
+    val dc = Dc.c
+    var picking by remember { mutableStateOf(false) }
+    Box(
+        modifier.heightIn(min = 48.dp).clip(app.discoapphooks.ui.theme.Shapes.md).background(dc.input)
+            .border(1.dp, dc.border, app.discoapphooks.ui.theme.Shapes.md).clickable { picking = true },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (emoji != null) EmojiView(emoji, 24.dp)
+        else Icon(Icons.Rounded.AddReaction, "Choisir un emoji", tint = dc.muted, modifier = Modifier.size(22.dp))
+    }
+    if (picking) {
+        EmojiPickerSheet(vm, { picking = false }, onClear = if (emoji != null) ({ vm.remove(path) }) else null) { e ->
+            vm.setObject(path, e.toJson()); picking = false
+        }
+    }
 }
 
 // ── modals ─────────────────────────────────────────────────────────────

@@ -132,7 +132,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     val goToBots = {
         section = Tab.EDITOR
         openBoxes("connections", "bots")
-        revealBots++
+        revealBots += 1
     }
     val richActions = remember {
         object : RichActions {
@@ -146,7 +146,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
 
     BackHandler(enabled = section != Tab.EDITOR) { section = Tab.EDITOR }
 
-    CompositionLocalProvider(LocalDialogs provides { dialog = it }, LocalRichActions provides richActions) {
+    CompositionLocalProvider(LocalDialogs provides { dialog = it }, LocalRichActions provides richActions, LocalConnectBot provides goToBots) {
       Box(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = dc.bgPrimary,
@@ -191,7 +191,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     if (previewOpen) PreviewSheet(vm) { previewOpen = false }
     importFor?.let { ImportSheet(vm, it) { importFor = null } }
     mentionFor?.let { MentionSheet(vm, it, onDismiss = { mentionFor = null }, onConnectBot = { mentionFor = null; goToBots() }) }
-    emojiFor?.let { EmojiSheet(vm, it) { emojiFor = null } }
+    emojiFor?.let { EmojiSheet(vm, it, onConnectBot = goToBots) { emojiFor = null } }
     // A bottom sheet shown in the very first frame never animates in (its
     // window isn't laid out yet): wait for the screen to settle.
     var settled by remember { mutableStateOf(false) }
