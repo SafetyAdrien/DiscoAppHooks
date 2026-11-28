@@ -422,14 +422,11 @@ private fun GuildIcon(name: String, url: String?) {
  * in the browser, "Autoriser" brings the user back to the app
  * (discoapphooks://oauth) with a read-only token.
  */
-private fun signInWithDiscord(vm: AppViewModel) {
-    // The app's own Discord application, else the connected bot's application
-    // (a bot's user id is its application id).
+fun signInWithDiscord(vm: AppViewModel) {
+    // DiscoAppHooks' own Discord application: no bot needed to sign in.
     val clientId = app.discoapphooks.BuildConfig.DISCORD_CLIENT_ID
-        .ifBlank { vm.botUser?.id.orEmpty() }
-        .ifBlank { vm.settings.accountClientId.orEmpty() }
     if (clientId.isBlank()) {
-        vm.toast("Connecte d'abord ton bot (Intégrations) : la connexion Discord passe par son application.")
+        vm.toast("La connexion Discord n'est pas configurée dans cette version.")
         return
     }
     vm.accountLoginUrl(clientId)?.let { vm.openUrl(it) }
@@ -496,8 +493,15 @@ private fun BotProfileView(vm: AppViewModel, onBack: () -> Unit, onConnectBot: (
             }
             presence.detail?.takeIf { vm.hasBot }?.let { Hint(it, color = if (presence.state == "error") dc.danger else dc.muted) }
             Spacer(Modifier.height(12.dp))
-            if (vm.hasBot) ProfileButton("Modifier le profil du bot", Icons.Rounded.Edit) { editing = true }
-            else ProfileButton("Connecter un bot", Icons.Rounded.SmartToy, onConnectBot)
+            when {
+                vm.hasBot -> ProfileButton("Modifier le profil du bot", Icons.Rounded.Edit) { editing = true }
+                vm.account == null -> {
+                    Hint("Connecte d'abord ton compte Discord, puis ajoute ton bot avec son token.")
+                    Spacer(Modifier.height(8.dp))
+                    ProfileButton("Se connecter avec Discord", Icons.AutoMirrored.Rounded.Login) { signInWithDiscord(vm) }
+                }
+                else -> ProfileButton("Connecter un bot", Icons.Rounded.SmartToy, onConnectBot)
+            }
         }
         if (vm.hasBot) {
             Spacer(Modifier.height(10.dp))

@@ -428,6 +428,16 @@ private fun BotsBox(vm: AppViewModel) {
                 ChannelPicker("Salon d'envoi", bg, vm.settings.botChannelId, { vm.selectBotChannel(it.id) }, placeholder = "Choisir le salon où le bot envoie")
                 Hint("« Envoyer » propose alors d'envoyer avec le bot dans ce salon : c'est le bot lui-même qui publie (son compte, ses interactions), et il peut ensuite modifier ou supprimer ses messages. Permissions : Envoyer des messages, Intégrer des liens, Joindre des fichiers (Créer des posts pour un forum).")
             }
+        } else if (vm.account == null) {
+            // First your own Discord account, then your bot.
+            Column(
+                Modifier.fillMaxWidth().clip(Shapes.md).background(dc.bgTertiary.copy(alpha = 0.5f)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Connecte d'abord ton compte Discord", color = dc.header, fontWeight = FontWeight.SemiBold)
+                Hint("Une fois connecté à ton compte, tu pourras ajouter ton bot avec son token.")
+                DButton("Se connecter avec Discord", { signInWithDiscord(vm) }, icon = Icons.AutoMirrored.Rounded.Login, small = true)
+            }
         } else {
             var token by remember { mutableStateOf("") }
             AutoCheckField(
