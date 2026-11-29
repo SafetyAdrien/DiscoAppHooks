@@ -137,6 +137,26 @@ fn validate_message(cx: &mut Ctx, base: &str, msg: &Value) {
         }
     }
 
+    let tags = get_arr(data, "applied_tags").len();
+    if tags > 5 {
+        cx.err(format!("{d}/applied_tags"), "Maximum 5 tags par post");
+    }
+    if let Some(t) = data.get("_thread") {
+        let tp = format!("{d}/_thread/name");
+        let name = get_str(t, "name").unwrap_or("");
+        if name.trim().is_empty() {
+            cx.err(tp.clone(), "Donne un nom au fil");
+        }
+        cx.max_len(tp.clone(), Some(name), L::THREAD_NAME, "Nom du fil");
+        if msg.get("reference").is_some() {
+            cx.warn(tp, "Le fil n'est créé que pour un nouveau message, pas lors d'une modification");
+        } else if get_str(data, "thread_name").is_some_and(|n| !n.trim().is_empty()) {
+            cx.warn(tp, "Un post de forum est déjà un fil : ce fil ne sera pas créé");
+        } else if msg.get("thread_id").is_some() {
+            cx.warn(tp, "Impossible de créer un fil depuis un message qui est déjà dans un fil");
+        }
+    }
+
     let files = get_arr(data, "_files").len() + get_arr(data, "attachments").len();
     if files > L::ATTACHMENTS {
         cx.err(format!("{d}/_files"), format!("Maximum {} fichiers", L::ATTACHMENTS));

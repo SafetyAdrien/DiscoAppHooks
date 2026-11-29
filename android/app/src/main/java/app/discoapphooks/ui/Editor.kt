@@ -2,6 +2,9 @@
 
 package app.discoapphooks.ui
 
+
+import androidx.compose.ui.graphics.graphicsLayer
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -570,33 +573,102 @@ private fun WebhookProfileBox(vm: AppViewModel) {
 private fun ThreadBox(vm: AppViewModel, m: JsonObject, base: String, data: JsonObject) {
     val dialogs = LocalDialogs.current
     val index = base.substringAfterLast('/').toInt()
+    val d = "$base/data"
+    val forum = vm.forumDestination
+    val thread = data.child("_thread")
     DBox(
         "${m.key}-thread", "Fil, post de forum & modification",
         subtitle = when {
             m.has("reference") -> "Modifie un message existant"
             data.has("thread_name") -> "Crée un post : ${data.str("thread_name")}"
+            thread != null -> "Crée le fil « ${thread.str("name").orEmpty()} »"
             m.has("thread_id") -> "Dans le fil ${m.str("thread_id")}"
             else -> "Salon du webhook"
         },
         issuePath = base + "/thread_id",
     ) {
+        // ── forum / media post: title and tags
+        if (forum != null) SectionTitle("Post dans #${forum.name}")
         PathField(
-            vm, "$base/data/thread_name", data.str("thread_name"), "Titre du post de forum",
-            maxLength = vm.limits.threadName.toInt(), placeholder = "Seulement pour un salon forum / média",
+            vm, "$d/thread_name", data.str("thread_name"), "Titre du post",
+            maxLength = vm.limits.threadName.toInt(), required = forum != null,
+            placeholder = if (forum != null) "Titre du post" else "Seulement pour un salon forum / média",
         )
-        Hint("Crée un nouveau post quand le webhook appartient à un salon forum ou média.")
+        if (forum != null) {
+            if (forum.tags.isNotEmpty()) ForumTagPicker(vm, d, data, forum)
+        } else {
+            Hint("Crée un nouveau post quand le webhook appartient à un salon forum ou média.")
+        }
+
+        // ── a public thread started from the message (the bot creates it)
+        if (forum == null) {
+            DSwitch(
+                "Créer un fil à l'envoi", thread != null,
+                { on ->
+                    if (on) vm.setTemplateJson("$d/_thread", """{"name":"","auto_archive_duration":1440}""")
+                    else vm.remove("$d/_thread")
+                },
+                subtitle = if (vm.hasBot) "Le bot ouvre un fil public sous le message, comme « Créer un fil » dans Discord"
+                else "Connecte un bot (Intégrations › Bot Discord) pour créer un fil à l'envoi",
+                enabled = vm.hasBot || thread != null,
+            )
+            if (thread != null) {
+                PathField(
+                    vm, "$d/_thread/name", thread.str("name"), "Nom du fil",
+                    maxLength = vm.limits.threadName.toInt(), required = true, placeholder = "Discussion",
+                )
+                FieldLabel("Archiver après inactivité")
+                Segmented(
+                    listOf(60L to "1 h", 1440L to "24 h", 4320L to "3 jours", 10080L to "1 semaine"),
+                    thread.long("auto_archive_duration") ?: 1440L,
+                    { vm.setNumber("$d/_thread/auto_archive_duration", it) },
+                )
+            }
+        }
+
+        // ── existing thread / message
         PathField(
             vm, "$base/thread_id", m.str("thread_id"), "ID du fil existant", keyboardType = KeyboardType.Number,
             placeholder = "Envoyer dans un fil / post existant",
         )
         PathField(
             vm, "$base/reference", m.str("reference"), "Lien du message à modifier",
-            placeholder = "https://discord.com/channels/…", keyboardType = KeyboardType.Uri,
+            placeholder = "https://discord.com/channels/… ou ID", keyboardType = KeyboardType.Uri,
             trailing = {
                 IconAction(Icons.Rounded.CloudDownload, "Charger depuis Discord", { dialogs(EditorDialog.Restore(index)) })
             },
         )
-        Hint("Avec un lien, « Envoyer » modifie ce message au lieu d'en créer un (le webhook doit en être l'auteur).")
+        Hint("Avec un lien ou un ID, « Envoyer » devient ✏ et modifie ce message au lieu d'en créer un (le webhook ou le bot doit en être l'auteur).")
+    }
+}
+
+/**
+ * Tags of a forum / media post, like Discord's tag filter: rounded pills
+ * with their emoji, the chosen ones in blurple (5 max).
+ */
+@Composable
+private fun ForumTagPicker(vm: AppViewModel, d: String, data: JsonObject, forum: uniffi.discohook_core.GuildChannel) {
+    val dc = Dc.c
+    val chosen = ((data["applied_tags"] as? JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }).orEmpty()
+    FieldLabel("Tags") {
+        Text("${chosen.size}/5", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = dc.muted)
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (tag in forum.tags) {
+            val on = tag.id in chosen
+            val enabled = on || chosen.size < 5
+            ForumTagPill(
+                tag, selected = on,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(enabled = enabled) {
+                        val next = if (on) chosen - tag.id else chosen + tag.id
+                        if (next.isEmpty()) vm.remove("$d/applied_tags")
+                        else vm.setJson("$d/applied_tags", JsonArray(next.map { jstr(it) }).toString())
+                    }
+                    .graphicsLayer { alpha = if (enabled) 1f else 0.45f },
+            )
+        }
     }
 }
 

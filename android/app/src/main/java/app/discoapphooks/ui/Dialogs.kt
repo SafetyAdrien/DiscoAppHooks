@@ -395,7 +395,11 @@ private fun SendResults(vm: AppViewModel, clipboard: androidx.compose.ui.platfor
             Column(Modifier.weight(1f)) {
                 Text("${vm.messageLabel(row.messageIndex)} → ${row.targetName}", color = dc.text, fontWeight = FontWeight.Medium)
                 when (row.status) {
-                    SendStatus.OK -> Text(if (row.edited) "Modifié" else "Envoyé", color = dc.positive, fontSize = 12.sp)
+                    SendStatus.OK -> {
+                        Text(if (row.edited) "Modifié" else "Envoyé", color = dc.positive, fontSize = 12.sp)
+                        // thread started on the message (or why not)
+                        row.note?.let { Text(it, color = if (it.startsWith("Fil «")) dc.positive else dc.warning, fontSize = 12.sp) }
+                    }
                     SendStatus.ERROR -> Text(row.detail ?: "Erreur", color = dc.danger, fontSize = 12.sp)
                     else -> {}
                 }

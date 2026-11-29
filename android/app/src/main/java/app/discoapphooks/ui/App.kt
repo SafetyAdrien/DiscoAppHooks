@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.discoapphooks.AppViewModel
+import app.discoapphooks.str
 import app.discoapphooks.ui.theme.Dc
 import app.discoapphooks.ui.theme.themeBackground
 import app.discoapphooks.ui.theme.DiscordTheme
@@ -314,7 +315,12 @@ private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onM
                             CircularProgressIndicator(Modifier.size(18.dp), color = dc.brandText, strokeWidth = 2.dp)
                         }
                     } else {
-                        IconAction(Icons.AutoMirrored.Rounded.Send, "Envoyer", onSend, tint = dc.brandText, background = dc.brand)
+                        // a message link / ID everywhere: sending edits those messages → pencil
+                        val editsOnly = vm.messages.isNotEmpty() && vm.messages.all { !it.str("reference").isNullOrBlank() }
+                        IconAction(
+                            if (editsOnly) Icons.Rounded.Edit else Icons.AutoMirrored.Rounded.Send,
+                            if (editsOnly) "Modifier les messages" else "Envoyer", onSend, tint = dc.brandText, background = dc.brand,
+                        )
                     }
                 }
                 Tab.YOU -> {}

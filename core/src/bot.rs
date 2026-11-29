@@ -42,6 +42,20 @@ pub struct GuildChannel {
     pub nsfw: bool,
     /// Hidden from @everyone (private channel)
     pub private: bool,
+    /// Tags a post can carry (forum / media channels)
+    pub tags: Vec<ForumTag>,
+}
+
+/// A tag of a forum / media channel (`available_tags`).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ForumTag {
+    pub id: String,
+    pub name: String,
+    /// Server emoji, or a unicode emoji in `emoji_name`
+    pub emoji_id: Option<String>,
+    pub emoji_name: Option<String>,
+    /// Only moderators (Manage Threads) can apply it
+    pub moderated: bool,
 }
 
 /// A server the bot is a member of.
@@ -205,6 +219,18 @@ pub fn parse_channels(v: &Value) -> Vec<GuildChannel> {
                 webhook_capable: matches!(kind, 0 | 2 | 5 | 13 | 15 | 16),
                 nsfw: c.get("nsfw").and_then(Value::as_bool).unwrap_or(false),
                 private,
+                tags: get_arr(c, "available_tags")
+                    .iter()
+                    .filter_map(|t| {
+                        Some(ForumTag {
+                            id: get_str(t, "id")?.into(),
+                            name: get_str(t, "name").unwrap_or("").into(),
+                            emoji_id: get_str(t, "emoji_id").map(Into::into),
+                            emoji_name: get_str(t, "emoji_name").map(Into::into),
+                            moderated: t.get("moderated").and_then(Value::as_bool).unwrap_or(false),
+                        })
+                    })
+                    .collect(),
             })
         })
         .collect();
@@ -370,10 +396,21 @@ pub fn create_forum_post(
     channel_id: &str,
     name: &str,
     message: &Value,
+    applied_tags: &[String],
     files: &[crate::webhook::UploadFile],
 ) -> Result<Value> {
-    let body = json!({ "name": name, "message": message });
+    let mut body = json!({ "name": name, "message": message });
+    if !applied_tags.is_empty() {
+        body["applied_tags"] = json!(applied_tags);
+    }
     bot_request(token, "POST", &format!("/channels/{channel_id}/threads"), json_or_files(&body, files))
+}
+
+/// Starts a public thread from a message (any message of the channel, the
+/// bot needs "Create Public Threads"). `auto_archive` in minutes.
+pub fn create_thread_from_message(token: &str, channel_id: &str, message_id: &str, name: &str, auto_archive: u32) -> Result<Value> {
+    let body = json!({ "name": name, "auto_archive_duration": auto_archive });
+    bot_request(token, "POST", &format!("/channels/{channel_id}/messages/{message_id}/threads"), Body::Json(&body))
 }
 
 pub fn delete_message(token: &str, channel_id: &str, message_id: &str) -> Result<()> {

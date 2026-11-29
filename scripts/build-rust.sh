@@ -17,6 +17,17 @@ cargo ndk --platform 21 \
   -o "$ROOT/android/app/src/main/jniLibs" \
   build --lib "${FLAGS[@]}"
 
+# cargo-ndk only copies what it just rebuilt (and as a hard link to target/):
+# always install the libraries of the requested profile, replacing the file
+# (never writing through the link), or a release could ship debug libraries.
+if [ "$PROFILE" = "release" ]; then OUT=release; else OUT=android-dev; fi
+for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7-linux-androideabi x86_64:x86_64-linux-android x86:i686-linux-android; do
+  abi="${pair%%:*}"; triple="${pair#*:}"
+  mkdir -p "$ROOT/android/app/src/main/jniLibs/$abi"
+  rm -f "$ROOT/android/app/src/main/jniLibs/$abi/libdiscohook_core.so"
+  cp "$ROOT/core/target/$triple/$OUT/libdiscohook_core.so" "$ROOT/android/app/src/main/jniLibs/$abi/"
+done
+
 # 2. Kotlin bindings, generated from an unstripped host (debug) build: the
 #    release profile strips the UniFFI metadata symbols bindgen reads.
 cargo build --lib

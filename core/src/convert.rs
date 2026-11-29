@@ -95,7 +95,13 @@ pub struct Payload {
     pub with_components: Option<bool>,
     /// Message id to edit (`None` = create a new message)
     pub edit_message_id: Option<String>,
+    /// Public thread to start from the new message (name, auto-archive
+    /// minutes), done by the bot after sending (`data._thread`).
+    pub thread_create: Option<(String, u32)>,
 }
+
+/// Archive delays Discord accepts for threads (minutes).
+pub const THREAD_ARCHIVE: [u32; 4] = [60, 1440, 4320, 10080];
 
 fn only_link_buttons(components: &[Value]) -> bool {
     components.iter().all(|row| {
@@ -175,6 +181,11 @@ pub fn build_payload(message: &Value, application_owned: bool, fallback_thread: 
     if !editing {
         if let Some(n) = thread_name {
             body.insert("thread_name".into(), json!(n));
+            // tags of the new forum / media post
+            let tags: Vec<&str> = get_arr(data, "applied_tags").iter().filter_map(Value::as_str).take(5).collect();
+            if !tags.is_empty() {
+                body.insert("applied_tags".into(), json!(tags));
+            }
         }
     }
 
@@ -227,7 +238,17 @@ pub fn build_payload(message: &Value, application_owned: bool, fallback_thread: 
     } else {
         get_str(message, "thread_id").or(fallback_thread).map(String::from)
     };
-    Payload { body: Value::Object(body), files, thread_id, with_components, edit_message_id }
+    // a thread from the message: new messages only, not a forum post nor
+    // inside a thread already
+    let thread_create = data
+        .get("_thread")
+        .filter(|_| !editing && thread_name.is_none() && thread_id.is_none())
+        .and_then(|t| {
+            let name = get_str(t, "name")?.trim();
+            let minutes = get_u64(t, "auto_archive_duration").map(|m| m as u32).filter(|m| THREAD_ARCHIVE.contains(m)).unwrap_or(1440);
+            (!name.is_empty()).then(|| (name.to_string(), minutes))
+        });
+    Payload { body: Value::Object(body), files, thread_id, with_components, edit_message_id, thread_create }
 }
 
 /// Converts a message fetched from Discord into editor data, so it can be
@@ -300,6 +321,25 @@ pub fn message_from_api(msg: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn forum_tags_and_thread_from_message() {
+        let msg = json!({"data":{"content":"x","thread_name":"Post","applied_tags":["1","2"]}});
+        let p = build_payload(&msg, false, None);
+        assert_eq!(p.body["applied_tags"], json!(["1","2"]));
+        assert!(p.thread_create.is_none()); // a forum post is already a thread
+        let msg = json!({"data":{"content":"x","_thread":{"name":" Discussion ","auto_archive_duration":60}}});
+        let p = build_payload(&msg, false, None);
+        assert_eq!(p.thread_create, Some(("Discussion".into(), 60)));
+        assert!(p.body.get("_thread").is_none());
+        // edits and messages inside a thread never start one
+        let msg = json!({"reference":"123456789012345678","data":{"content":"x","_thread":{"name":"a"}}});
+        assert!(build_payload(&msg, false, None).thread_create.is_none());
+        let msg = json!({"thread_id":"123456789012345678","data":{"content":"x","_thread":{"name":"a","auto_archive_duration":7}}});
+        assert!(build_payload(&msg, false, None).thread_create.is_none());
+        let msg = json!({"data":{"content":"x","_thread":{"name":"a","auto_archive_duration":7}}});
+        assert_eq!(build_payload(&msg, false, None).thread_create, Some(("a".into(), 1440)));
+    }
     use super::*;
 
     #[test]

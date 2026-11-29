@@ -97,6 +97,10 @@ val buildRust by tasks.registering(Exec::class) {
     workingDir = root
     val profile = if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) "release" else "debug"
     commandLine("bash", "${root}/scripts/build-rust.sh", profile)
+    // the profile is an input: a release build after a debug one must
+    // rebuild the (optimised, smaller) release libraries
+    inputs.property("profile", profile)
+    inputs.file("${root}/scripts/build-rust.sh")
     inputs.dir("${root}/core/src")
     inputs.dir("${root}/core/data")
     inputs.file("${root}/core/Cargo.toml")

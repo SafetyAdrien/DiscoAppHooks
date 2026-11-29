@@ -52,6 +52,8 @@ pub struct SendOutcome {
     /// Jump link (`https://discord.com/channels/…`) usable as a reference.
     pub link: String,
     pub edited: bool,
+    /// Extra result to show (thread created, or why it wasn't)
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1066,7 +1068,8 @@ impl Engine {
         let message_id = get_str(&res, "id").unwrap_or_default().to_string();
         let channel_id = get_str(&res, "channel_id").or(t.channel_id.as_deref()).unwrap_or_default().to_string();
         let guild = t.guild_id.clone().unwrap_or_else(|| "@me".into());
-        Ok(SendOutcome { link: format!("https://discord.com/channels/{guild}/{channel_id}/{message_id}"), message_id, channel_id, edited })
+        let note = if edited { None } else { start_thread(lock(&self.bot_token).clone(), &p, &channel_id, &message_id) };
+        Ok(SendOutcome { link: format!("https://discord.com/channels/{guild}/{channel_id}/{message_id}"), message_id, channel_id, edited, note })
     }
 
     /// Network. The bot itself posts message `message_index` in a channel
@@ -1092,6 +1095,11 @@ impl Engine {
             map.shift_remove("avatar_url");
             thread_name = map.shift_remove("thread_name").and_then(|v| v.as_str().map(String::from));
         }
+        let applied_tags: Vec<String> = body
+            .as_object_mut()
+            .and_then(|m| m.shift_remove("applied_tags"))
+            .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()))
+            .unwrap_or_default();
         let kind = lock(&self.guilds)
             .get(&guild_id)
             .and_then(|g| g.channels.iter().find(|c| c.id == channel_id).map(|c| c.kind));
@@ -1105,7 +1113,7 @@ impl Engine {
             let name = thread_name.ok_or_else(|| {
                 CoreError::Invalid("Salon forum ou média : donne un titre au post (Fil, post de forum & modification).".into())
             })?;
-            let thread = bot::create_forum_post(&token, &channel_id, &name, &body, &p.files)?;
+            let thread = bot::create_forum_post(&token, &channel_id, &name, &body, &applied_tags, &p.files)?;
             let id = get_str(&thread, "id").unwrap_or_default().to_string();
             // The first message of a post has the post's id.
             (json!({ "id": id, "channel_id": id }), false, id)
@@ -1115,11 +1123,13 @@ impl Engine {
         };
         let message_id = get_str(&res, "id").unwrap_or_default().to_string();
         let posted_in = get_str(&res, "channel_id").map(String::from).unwrap_or(posted_in);
+        let note = if edited || matches!(kind, Some(15 | 16)) { None } else { start_thread(Some(token.clone()), &p, &posted_in, &message_id) };
         Ok(SendOutcome {
             link: format!("https://discord.com/channels/{guild_id}/{posted_in}/{message_id}"),
             message_id,
             channel_id: posted_in,
             edited,
+            note,
         })
     }
 
@@ -1320,6 +1330,23 @@ impl Engine {
 #[uniffi::export]
 pub fn account_redirect_uri() -> String {
     crate::account::REDIRECT_URI.to_string()
+}
+
+/// After a send: starts the public thread asked for on the message
+/// (`data._thread`), with the bot. Never fails the send itself: the result
+/// is a note for the user.
+fn start_thread(token: Option<String>, p: &crate::convert::Payload, channel_id: &str, message_id: &str) -> Option<String> {
+    let (name, minutes) = p.thread_create.clone()?;
+    let Some(token) = token else {
+        return Some("Fil non créé : connecte un bot (Intégrations › Bot Discord) pour créer des fils.".into());
+    };
+    if channel_id.is_empty() || message_id.is_empty() {
+        return Some("Fil non créé : Discord n'a pas renvoyé le message.".into());
+    }
+    Some(match bot::create_thread_from_message(&token, channel_id, message_id, &name, minutes) {
+        Ok(_) => format!("Fil « {name} » créé"),
+        Err(e) => format!("Message envoyé, mais le fil n'a pas pu être créé : {e}"),
+    })
 }
 
 #[uniffi::export]

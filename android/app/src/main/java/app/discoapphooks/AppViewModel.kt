@@ -51,6 +51,8 @@ data class SendRow(
     val detail: String? = null,
     val link: String? = null,
     val edited: Boolean = false,
+    /** Thread created on the message (or why not) */
+    val note: String? = null,
 )
 
 /**
@@ -180,6 +182,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (setJsonOk(path, uniffi.discohook_core.templateJson(kind))) markFresh(path)
     }
     private fun setJsonOk(path: String, json: String) = edit { setJson(path, json) }
+    /** Sets a blank JSON value at [path], its errors hidden until touched. */
+    fun setTemplateJson(path: String, json: String) {
+        if (setJsonOk(path, json)) markFresh(path)
+    }
     fun insertJson(arrayPath: String, json: String, index: Long = -1) = edit { insertJson(arrayPath, index, json) }
     fun move(arrayPath: String, from: Int, to: Int) = edit { moveItem(arrayPath, from.toUInt(), to.toUInt()) }
     fun duplicate(itemPath: String) = edit { duplicate(itemPath) }
@@ -358,7 +364,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 result.fold(
-                    onSuccess = { o -> update(idx) { it.copy(status = SendStatus.OK, link = o.link, edited = o.edited) } },
+                    onSuccess = { o -> update(idx) { it.copy(status = SendStatus.OK, link = o.link, edited = o.edited, note = o.note) } },
                     onFailure = { e -> update(idx) { it.copy(status = SendStatus.ERROR, detail = e.message ?: e.toString()) } },
                 )
             }
@@ -601,6 +607,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Server where "send with the bot" posts, with its channels. */
     var botGuild by mutableStateOf<GuildData?>(null); private set
+
+    /**
+     * Forum / media channel the messages go to, if any (the bot's channel,
+     * or an enabled webhook's channel): its post title and tags apply.
+     * Null when no destination is a forum, or channels are unknown.
+     */
+    val forumDestination: uniffi.discohook_core.GuildChannel?
+        get() {
+            val botCh = settings.botChannelId?.let { id -> botGuild?.channels?.firstOrNull { it.id == id } }
+            val hookChs = targets.filter { it.enabled }.mapNotNull { t -> t.channelId?.let { id -> guild?.channels?.firstOrNull { it.id == id } } }
+            return (listOfNotNull(botCh) + hookChs).firstOrNull { it.kind == 15u || it.kind == 16u }
+        }
     var botGuildLoading by mutableStateOf(false); private set
     var botGuildError by mutableStateOf<String?>(null); private set
 

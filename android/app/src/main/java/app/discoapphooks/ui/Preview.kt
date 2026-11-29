@@ -2,6 +2,12 @@
 
 package app.discoapphooks.ui
 
+import androidx.compose.foundation.shape.CircleShape
+
+import androidx.compose.ui.layout.positionInParent
+
+import androidx.compose.ui.layout.onPlaced
+
 import android.os.Build
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
@@ -93,7 +99,10 @@ fun PreviewPane(vm: AppViewModel, modifier: Modifier = Modifier) {
     var modal by remember { mutableStateOf<JsonObject?>(null) }
     val messages = vm.messages
     val profile = vm.previewProfile
-    CompositionLocalProvider(LocalOpenImage provides { viewing = it }, LocalOpenModal provides { modal = it }) {
+    CompositionLocalProvider(
+        LocalOpenImage provides { viewing = it }, LocalOpenModal provides { modal = it },
+        LocalForumTags provides vm.forumDestination?.tags.orEmpty(),
+    ) {
         LazyColumn(
             modifier.fillMaxSize().background(dc.bgPrimary),
             contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
@@ -147,7 +156,11 @@ fun MessagePreview(
     val bodyStyle = TextStyle(fontSize = (16 * scale).sp, lineHeight = (22 * scale).sp)
 
     Column(Modifier.fillMaxWidth()) {
-        if (threadName != null) ForumPostHeader(threadName, scale)
+        if (threadName != null) {
+            val known = LocalForumTags.current
+            val ids = (data["applied_tags"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }.orEmpty()
+            ForumPostHeader(threadName, ids.mapNotNull { id -> known.firstOrNull { it.id == id } }, scale)
+        }
         val compact = display == MessageDisplay.COMPACT
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = if (showHeader && !compact) 14.dp else 2.dp),
@@ -195,7 +208,64 @@ fun MessagePreview(
                 } else {
                     for (c in data.arr("components")) V2Component(c, resolver, scale)
                 }
+                // A public thread started from this message: its bar sits under it
+                val threadOf = data.child("_thread")?.str("name")?.trim()?.takeIf { it.isNotEmpty() }
+                if (threadOf != null && !edited && threadName == null && !m.has("thread_id")) {
+                    ThreadStarterBar(threadOf, fromAvatar = !compact, avatarShown = showHeader, scale = scale)
+                }
             }
+        }
+    }
+}
+
+/**
+ * Discord's bar under a message a thread was started from: the thread's
+ * name, its message count and last activity, tied to the author's avatar
+ * by the curved "spine".
+ */
+@Composable
+private fun ThreadStarterBar(name: String, fromAvatar: Boolean, avatarShown: Boolean, scale: Float) {
+    val dc = Dc.c
+    // where the bar sits in the message column (the spine starts under the avatar)
+    var top by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        Modifier
+            .padding(top = 4.dp)
+            .onPlaced { top = it.positionInParent().y }
+            .drawBehind {
+                if (!fromAvatar) return@drawBehind
+                val x = -34.dp.toPx() // centre of the 40 dp avatar, 14 dp left of the text
+                val startY = (if (avatarShown) 46.dp.toPx() else 0f) - top
+                val midY = size.height / 2
+                val r = 10.dp.toPx()
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(x, startY)
+                    lineTo(x, midY - r)
+                    quadraticTo(x, midY, x + r, midY)
+                    lineTo(0f, midY) // touches the box, as in Discord
+                }
+                drawPath(path, dc.interactive.copy(alpha = 0.4f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+            }
+            // as wide as its text, like Discord (not the whole row)
+            .widthIn(max = 480.dp)
+            .clip(shape)
+            .background(dc.bgSecondary)
+            .border(1.dp, dc.border, shape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.width(IntrinsicSize.Max)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    name, color = dc.header, fontWeight = FontWeight.Bold, fontSize = (15 * scale).sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Voir le fil ›", color = dc.link, fontWeight = FontWeight.SemiBold, fontSize = (15 * scale).sp, maxLines = 1)
+            }
+            Spacer(Modifier.height(2.dp))
+            Text("Il n'y a pas encore de messages dans ce fil.", color = dc.text, fontSize = (14 * scale).sp, maxLines = 2)
         }
     }
 }
@@ -212,7 +282,7 @@ private fun AppBadge() {
 }
 
 @Composable
-private fun ForumPostHeader(name: String, scale: Float) {
+private fun ForumPostHeader(name: String, tags: List<uniffi.discohook_core.ForumTag>, scale: Float) {
     val dc = Dc.c
     Row(
         Modifier
@@ -229,7 +299,49 @@ private fun ForumPostHeader(name: String, scale: Float) {
         Column {
             Text(name, color = dc.header, fontWeight = FontWeight.Bold, fontSize = (18 * scale).sp)
             Text("Nouveau post de forum", color = dc.muted, fontSize = 12.sp)
+            // the post's tags, under its title as in Discord
+            if (tags.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) { for (t in tags) ForumTagPill(t, selected = false, small = true) }
+            }
         }
+    }
+}
+
+/** Tags of the forum post shown by the preview (from the destination forum). */
+val LocalForumTags = staticCompositionLocalOf<List<uniffi.discohook_core.ForumTag>> { emptyList() }
+
+/**
+ * A forum tag as Discord draws it: a rounded pill with its emoji. Chosen
+ * tags (picker) are blurple; [small] is the post's tag list.
+ */
+@Composable
+fun ForumTagPill(tag: uniffi.discohook_core.ForumTag, selected: Boolean, small: Boolean = false, modifier: Modifier = Modifier) {
+    val dc = Dc.c
+    val emoji = if (small) 14.dp else 16.dp
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(if (selected) dc.brand else dc.btnSecondary)
+            .padding(horizontal = if (small) 8.dp else 12.dp, vertical = if (small) 3.dp else 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when {
+            tag.emojiId != null -> {
+                coil.compose.AsyncImage("https://cdn.discordapp.com/emojis/${tag.emojiId}.webp?size=32", tag.emojiName, Modifier.size(emoji))
+                Spacer(Modifier.width(if (small) 4.dp else 6.dp))
+            }
+            tag.emojiName != null -> {
+                Text(tag.emojiName!!, fontSize = if (small) 12.sp else 14.sp)
+                Spacer(Modifier.width(if (small) 4.dp else 6.dp))
+            }
+        }
+        Text(
+            tag.name, color = if (selected) Color.White else dc.header, maxLines = 1,
+            fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 

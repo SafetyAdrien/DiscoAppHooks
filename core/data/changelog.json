@@ -1,6 +1,18 @@
 {
   "versions": [
     {
+      "version": "beta-0.9.3",
+      "date": "2026-11-29",
+      "title": "Fils, tags de forum et modification au crayon",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Crée un fil en envoyant : avec un bot connecté, « Créer un fil à l'envoi » ouvre un fil public sous le message (nom et archivage automatique au choix), même pour un message envoyé par webhook." },
+        { "kind": "visual", "text": "Dans l'aperçu, le fil d'un message apparaît comme sur Discord : son bandeau sous le message, relié à l'avatar." },
+        { "kind": "feature", "text": "Salons forum et médias : choisis les tags du post (5 max) avec les mêmes pastilles que les filtres de Discord, juste sous le titre du post." },
+        { "kind": "change", "text": "Avec un lien ou un ID de message à modifier, le bouton « Envoyer » devient un crayon." }
+      ]
+    },
+    {
       "version": "beta-0.9.2",
       "date": "2026-11-28",
       "title": "Barre flottante, éditeur plus rapide et badges Discord",
