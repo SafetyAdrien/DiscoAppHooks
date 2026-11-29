@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "beta-0.9.5",
+      "date": "2026-11-29",
+      "title": "Nouvelle icône et icônes au choix",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "visual", "text": "Nouvelle icône « Calques » : trois calques blancs empilés sur le blurple de Discord, plus petits pour laisser de l'air sur les côtés, avec sa version monochrome pour les icônes à thème d'Android 13+." },
+        { "kind": "feature", "text": "Paramètres › Apparence › Icône d'App : choisis parmi 18 icônes (couleur pleine, sombre, clair, Liquid Glass, contour, 3D, papier, duotone, néomorphisme, néon, monochrome). L'app redémarre 3 secondes après ton choix (annulable), et « Défaut » remet l'icône d'origine." }
+      ]
+    },
+    {
       "version": "beta-0.9.4",
       "date": "2026-11-29",
       "title": "Le fil s'affiche sous le message",

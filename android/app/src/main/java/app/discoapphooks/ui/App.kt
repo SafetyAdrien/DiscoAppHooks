@@ -135,7 +135,9 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     var settingsOpen by remember { mutableStateOf(false) }
     // Paramètres › Thèmes, a page of its own
     var themesOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(settingsOpen) { if (!settingsOpen) themesOpen = false }
+    // Paramètres › Icône d'App
+    var iconOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsOpen) { if (!settingsOpen) { themesOpen = false; iconOpen = false } }
     LaunchedEffect(vm.openProfile) { if (vm.openProfile) { section = Tab.YOU; settingsOpen = false; vm.openProfile = false } }
     val current = section
     // The preview opens from a floating bubble (or sits beside the editor on wide screens)
@@ -169,6 +171,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     BackHandler(enabled = section != Tab.EDITOR || settingsOpen) {
         when {
             themesOpen -> themesOpen = false
+            iconOpen -> iconOpen = false
             settingsOpen -> settingsOpen = false
             else -> section = Tab.EDITOR
         }
@@ -192,8 +195,19 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                 // the profile page runs edge to edge (banner at the top), like Discord
                 if (!(section == Tab.YOU && !settingsOpen)) Header(
                     current, vm,
-                    onBack = if (section == Tab.YOU && settingsOpen) ({ if (themesOpen) themesOpen = false else settingsOpen = false }) else null,
-                    title = if (section == Tab.YOU && themesOpen) "Thèmes" else null,
+                    onBack = if (section == Tab.YOU && settingsOpen) ({
+                        when {
+                            themesOpen -> themesOpen = false
+                            iconOpen -> iconOpen = false
+                            else -> settingsOpen = false
+                        }
+                    }) else null,
+                    title = when {
+                        section != Tab.YOU -> null
+                        themesOpen -> "Thèmes"
+                        iconOpen -> "Icône d'App"
+                        else -> null
+                    },
                     onMenu = { menu = true },
                     onSend = { focusManager.clearFocus(); showSend = true },
                 )
@@ -203,7 +217,8 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
             Box(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding())) {
                 when (section) {
                     Tab.YOU -> if (settingsOpen && themesOpen) ThemesScreen(vm, onEditTheme)
-                        else if (settingsOpen) SettingsScreen(vm, onOpenThemes = { themesOpen = true }, settingsJump)
+                        else if (settingsOpen && iconOpen) AppIconScreen()
+                        else if (settingsOpen) SettingsScreen(vm, onOpenThemes = { themesOpen = true }, onOpenIcon = { iconOpen = true }, jump = settingsJump)
                         else ProfileScreen(vm, onOpenSettings = { settingsOpen = true }, onConnectBot = goToBots, onBackupLoaded = { section = Tab.EDITOR })
                     else -> if (wide) {
                         Row(Modifier.fillMaxSize()) {

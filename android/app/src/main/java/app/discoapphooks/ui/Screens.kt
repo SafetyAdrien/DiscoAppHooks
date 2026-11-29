@@ -153,7 +153,7 @@ fun BackupsContent(vm: AppViewModel, onLoaded: () -> Unit) {
 /** Round theme swatch, like Discord's Appearance settings. */
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onOpenThemes: () -> Unit, jump: Pair<String, Int>? = null) {
+fun SettingsScreen(vm: AppViewModel, onOpenThemes: () -> Unit, onOpenIcon: () -> Unit, jump: Pair<String, Int>? = null) {
     val dc = Dc.c
     val s = vm.settings
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -175,7 +175,11 @@ fun SettingsScreen(vm: AppViewModel, onOpenThemes: () -> Unit, jump: Pair<String
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item {
-            SettingsGroup("Apparence") { ThemesRow(vm, onOpenThemes) }
+            SettingsGroup("Apparence") {
+                ThemesRow(vm, onOpenThemes)
+                MenuDivider()
+                AppIconRow(onOpenIcon)
+            }
         }
         item {
             SettingsGroup("Accessibilité") {
