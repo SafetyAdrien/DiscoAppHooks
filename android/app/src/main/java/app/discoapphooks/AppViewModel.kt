@@ -613,6 +613,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * or an enabled webhook's channel): its post title and tags apply.
      * Null when no destination is a forum, or channels are unknown.
      */
+    /** True when every destination's channel is known (bot channel, webhooks' channels). */
+    val destinationKnown: Boolean
+        get() {
+            // every destination resolved to a channel the app has the details of
+            val checks = buildList {
+                if (hasBot && settings.botChannelId != null) add(botGuild?.channels?.any { it.id == settings.botChannelId } == true)
+                for (t in targets.filter { it.enabled }) add(t.channelId != null && guild?.channels?.any { it.id == t.channelId } == true)
+            }
+            return checks.isNotEmpty() && checks.all { it }
+        }
+
     val forumDestination: uniffi.discohook_core.GuildChannel?
         get() {
             val botCh = settings.botChannelId?.let { id -> botGuild?.channels?.firstOrNull { it.id == id } }

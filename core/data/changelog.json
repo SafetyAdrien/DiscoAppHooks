@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "beta-0.9.4",
+      "date": "2026-11-29",
+      "title": "Le fil s'affiche sous le message",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "fix", "text": "Dans l'aperçu, un fil de discussion s'affiche toujours sous le message, comme sur Discord, y compris quand il est nommé avec « Titre du post » : l'en-tête au-dessus est réservé aux vrais posts de salon forum ou média." },
+        { "kind": "fix", "text": "Dans un salon classique, le titre donné au message ouvre le fil sous le message à l'envoi (avec ton bot) au lieu d'être refusé par Discord, et l'éditeur n'affiche plus qu'un seul champ pour nommer le fil." }
+      ]
+    },
+    {
       "version": "beta-0.9.3",
       "date": "2026-11-29",
       "title": "Fils, tags de forum et modification au crayon",

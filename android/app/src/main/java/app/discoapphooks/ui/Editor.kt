@@ -587,17 +587,22 @@ private fun ThreadBox(vm: AppViewModel, m: JsonObject, base: String, data: JsonO
         },
         issuePath = base + "/thread_id",
     ) {
-        // ── forum / media post: title and tags
+        // ── forum / media post: title and tags. In a channel known not to be
+        // a forum, only the thread below remains (one way to name a thread).
+        val showPostTitle = forum != null || !vm.destinationKnown || data.has("thread_name")
         if (forum != null) SectionTitle("Post dans #${forum.name}")
-        PathField(
-            vm, "$d/thread_name", data.str("thread_name"), "Titre du post",
-            maxLength = vm.limits.threadName.toInt(), required = forum != null,
-            placeholder = if (forum != null) "Titre du post" else "Seulement pour un salon forum / média",
-        )
-        if (forum != null) {
-            if (forum.tags.isNotEmpty()) ForumTagPicker(vm, d, data, forum)
-        } else {
-            Hint("Crée un nouveau post quand le webhook appartient à un salon forum ou média.")
+        if (showPostTitle) {
+            PathField(
+                vm, "$d/thread_name", data.str("thread_name"), "Titre du post",
+                maxLength = vm.limits.threadName.toInt(), required = forum != null,
+                placeholder = if (forum != null) "Titre du post" else "Seulement pour un salon forum / média",
+            )
+        }
+        when {
+            forum != null -> if (forum.tags.isNotEmpty()) ForumTagPicker(vm, d, data, forum)
+            vm.destinationKnown && data.has("thread_name") ->
+                Hint("Ce salon n'est pas un forum : ce titre ouvre un fil sous le message (avec ton bot).")
+            showPostTitle -> Hint("Crée un nouveau post quand le webhook appartient à un salon forum ou média.")
         }
 
         // ── a public thread started from the message (the bot creates it)

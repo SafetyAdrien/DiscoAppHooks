@@ -100,6 +100,19 @@ pub struct Payload {
     pub thread_create: Option<(String, u32)>,
 }
 
+/// The message goes to a regular channel (not a forum / media one): its
+/// post title can't make a post there, so it becomes the name of a thread
+/// started from the message (by the bot), as Discord shows it.
+pub fn post_title_to_thread(p: &mut Payload) {
+    let Some(map) = p.body.as_object_mut() else { return };
+    map.shift_remove("applied_tags");
+    if let Some(name) = map.shift_remove("thread_name").and_then(|v| v.as_str().map(String::from)) {
+        if p.thread_create.is_none() {
+            p.thread_create = Some((name, 1440));
+        }
+    }
+}
+
 /// Archive delays Discord accepts for threads (minutes).
 pub const THREAD_ARCHIVE: [u32; 4] = [60, 1440, 4320, 10080];
 
@@ -321,6 +334,15 @@ pub fn message_from_api(msg: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn post_title_in_a_regular_channel_starts_a_thread() {
+        let msg = json!({"data":{"content":"x","thread_name":"Discussion","applied_tags":["1"]}});
+        let mut p = build_payload(&msg, false, None);
+        post_title_to_thread(&mut p);
+        assert!(p.body.get("thread_name").is_none() && p.body.get("applied_tags").is_none());
+        assert_eq!(p.thread_create, Some(("Discussion".into(), 1440)));
+    }
 
     #[test]
     fn forum_tags_and_thread_from_message() {

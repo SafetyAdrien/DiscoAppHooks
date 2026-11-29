@@ -1059,7 +1059,14 @@ impl Engine {
         if let Some(first) = errors.first() {
             return Err(CoreError::Invalid(format!("Message {} : {}", message_index + 1, first.message)));
         }
-        let p = build_payload(&msg, t.application_id.is_some(), t.thread_id.as_deref());
+        let mut p = build_payload(&msg, t.application_id.is_some(), t.thread_id.as_deref());
+        // known to be a regular channel: the post title starts a thread instead
+        let kind = t.guild_id.as_ref().zip(t.channel_id.as_ref()).and_then(|(g, c)| {
+            lock(&self.guilds).get(g).and_then(|gd| gd.channels.iter().find(|ch| &ch.id == c).map(|ch| ch.kind))
+        });
+        if kind.is_some_and(|k| k != 15 && k != 16) {
+            crate::convert::post_title_to_thread(&mut p);
+        }
         let opts = webhook::SendOptions { thread_id: p.thread_id.as_deref(), with_components: p.with_components };
         let (res, edited) = match &p.edit_message_id {
             Some(mid) => (webhook::edit_message(&t.webhook_id, &t.token, mid, &p.body, &p.files, opts)?, true),
@@ -1086,7 +1093,7 @@ impl Engine {
         if let Some(first) = errors.first() {
             return Err(CoreError::Invalid(format!("Message {} : {}", message_index + 1, first.message)));
         }
-        let p = build_payload(&msg, true, None);
+        let mut p = build_payload(&msg, true, None);
         let mut body = p.body.clone();
         let mut thread_name = None;
         if let Some(map) = body.as_object_mut() {
@@ -1104,6 +1111,12 @@ impl Engine {
             .get(&guild_id)
             .and_then(|g| g.channels.iter().find(|c| c.id == channel_id).map(|c| c.kind));
 
+        // a regular channel: the post title becomes a thread under the message
+        if !matches!(kind, Some(15 | 16)) && p.edit_message_id.is_none() && p.thread_create.is_none() {
+            if let Some(name) = thread_name.clone() {
+                p.thread_create = Some((name, 1440));
+            }
+        }
         let (res, edited, posted_in) = if let Some(mid) = &p.edit_message_id {
             // Edit: the channel comes from the message link (or its thread).
             let link_channel = get_str(&msg, "reference").and_then(crate::webhook::parse_message_ref).and_then(|(c, _)| c);

@@ -102,6 +102,7 @@ fun PreviewPane(vm: AppViewModel, modifier: Modifier = Modifier) {
     CompositionLocalProvider(
         LocalOpenImage provides { viewing = it }, LocalOpenModal provides { modal = it },
         LocalForumTags provides vm.forumDestination?.tags.orEmpty(),
+        LocalIsForum provides (vm.forumDestination != null),
     ) {
         LazyColumn(
             modifier.fillMaxSize().background(dc.bgPrimary),
@@ -156,7 +157,10 @@ fun MessagePreview(
     val bodyStyle = TextStyle(fontSize = (16 * scale).sp, lineHeight = (22 * scale).sp)
 
     Column(Modifier.fillMaxWidth()) {
-        if (threadName != null) {
+        // a post title is a forum post only in a forum / media channel;
+        // anywhere else it is a thread, drawn under the message
+        val isForum = LocalIsForum.current
+        if (threadName != null && isForum) {
             val known = LocalForumTags.current
             val ids = (data["applied_tags"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }.orEmpty()
             ForumPostHeader(threadName, ids.mapNotNull { id -> known.firstOrNull { it.id == id } }, scale)
@@ -209,8 +213,9 @@ fun MessagePreview(
                     for (c in data.arr("components")) V2Component(c, resolver, scale)
                 }
                 // A public thread started from this message: its bar sits under it
-                val threadOf = data.child("_thread")?.str("name")?.trim()?.takeIf { it.isNotEmpty() }
-                if (threadOf != null && !edited && threadName == null && !m.has("thread_id")) {
+                val threadOf = (if (!isForum) threadName else null)
+                    ?: data.child("_thread")?.str("name")?.trim()?.takeIf { it.isNotEmpty() && threadName == null }
+                if (threadOf != null && !edited && !m.has("thread_id")) {
                     ThreadStarterBar(threadOf, fromAvatar = !compact, avatarShown = showHeader, scale = scale)
                 }
             }
@@ -309,6 +314,9 @@ private fun ForumPostHeader(name: String, tags: List<uniffi.discohook_core.Forum
         }
     }
 }
+
+/** Whether the messages go to a forum / media channel (post header above the message). */
+val LocalIsForum = staticCompositionLocalOf { false }
 
 /** Tags of the forum post shown by the preview (from the destination forum). */
 val LocalForumTags = staticCompositionLocalOf<List<uniffi.discohook_core.ForumTag>> { emptyList() }
