@@ -360,30 +360,73 @@ fun ButtonFields(vm: AppViewModel, p: String, b: JsonObject) {
 /** Unicode emoji, `<:name:id>` / `<a:name:id>` or a bare id. */
 @Composable
 fun EmojiField(vm: AppViewModel, path: String, emoji: JsonObject?) {
+    val dc = Dc.c
     var picking by remember { mutableStateOf(false) }
-    val current = emoji?.let { e ->
-        e.str("id")?.let { id -> "<${if (e.bool("animated") == true) "a" else ""}:${e.str("name") ?: "_"}:$id>" } ?: e.str("name")
-    } ?: ""
-    DField(
-        current,
-        { text ->
-            val t = text.trim()
+    if (emoji != null && (emoji.str("id") != null || !emoji.str("name").isNullOrBlank())) {
+        // chosen emoji: shown as a tile, a red cross on its corner removes it
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FieldLabel("Emoji")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.padding(top = 7.dp, end = 7.dp)) {
+                    Box(
+                        Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(dc.input)
+                            .border(1.dp, if (issueAt(path) != null) dc.danger else dc.border, RoundedCornerShape(12.dp))
+                            .clickable { picking = true },
+                        contentAlignment = Alignment.Center,
+                    ) { EmojiView(emoji, 30.dp) }
+                    // the cross straddles the tile's top-right corner
+                    Box(
+                        Modifier.align(Alignment.TopEnd).offset(x = 7.dp, y = (-7).dp).size(22.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape).background(dc.danger)
+                            .border(2.dp, dc.solid(dc.bgSecondary), androidx.compose.foundation.shape.CircleShape)
+                            .clickable { vm.remove(path) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Rounded.Close, "Retirer l'emoji", tint = Color.White, modifier = Modifier.size(14.dp)) }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        emoji.str("id")?.let { ":${emoji.str("name") ?: "emoji"}:" } ?: "Emoji standard",
+                        color = dc.header, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    )
+                    Text(
+                        if (emoji.str("id") != null) "Emoji du serveur · touche-le pour le changer" else "Touche-le pour le changer",
+                        color = dc.muted, fontSize = 12.sp, maxLines = 1,
+                    )
+                }
+                IconAction(Icons.Rounded.AddReaction, "Changer d'emoji", { picking = true }, size = 36.dp)
+            }
+            issueAt(path)?.let { Text(it.message, fontSize = 13.sp, color = if (it.severity == uniffi.discohook_core.Severity.ERROR) dc.danger else dc.warning) }
+        }
+    } else {
+        // typed by hand: kept as typed until it is a full emoji (a `<:name:id>`
+        // code, an emoji character, or an ID confirmed with the keyboard)
+        var draft by remember { mutableStateOf("") }
+        val commit = { t: String ->
             val custom = Regex("^<(a)?:(\\w+):(\\d+)>$").find(t)
             when {
-                t.isEmpty() -> vm.remove(path)
                 custom != null -> vm.setObject(
                     path,
                     JsonObject(mapOf("id" to jstr(custom.groupValues[3]), "name" to jstr(custom.groupValues[2]), "animated" to jbool(custom.groupValues[1].isNotEmpty()))),
                 )
                 t.all { it.isDigit() } && t.length >= 15 -> vm.setObject(path, JsonObject(mapOf("id" to jstr(t))))
-                else -> vm.setObject(path, JsonObject(mapOf("name" to jstr(t))))
+                t.isNotEmpty() -> vm.setObject(path, JsonObject(mapOf("name" to jstr(t))))
             }
-        },
-        "Emoji", placeholder = "😀 ou <:nom:id>", error = issueAt(path),
-        // server emojis show their image next to their `<:name:id>` code
-        leading = emoji?.takeIf { it.str("id") != null }?.let { { EmojiView(it, 20.dp) } },
-        trailing = { IconAction(Icons.Rounded.AddReaction, "Choisir un emoji", { picking = true }, size = 32.dp) },
-    )
+            draft = ""
+        }
+        DField(
+            draft,
+            { text ->
+                draft = text
+                val t = text.trim()
+                val isEmojiChar = t.isNotEmpty() && t.codePoints().anyMatch { Character.getType(it) == Character.OTHER_SYMBOL.toInt() || Character.getType(it) == Character.SURROGATE.toInt() }
+                if (Regex("^<a?:\\w+:\\d+>$").matches(t) || (isEmojiChar && !t.startsWith("<"))) commit(t)
+            },
+            "Emoji", placeholder = "😀 ou <:nom:id>", error = issueAt(path),
+            onDone = { commit(draft.trim()) },
+            trailing = { IconAction(Icons.Rounded.AddReaction, "Choisir un emoji", { picking = true }, size = 32.dp) },
+        )
+    }
     if (picking) {
         EmojiPickerSheet(vm, { picking = false }, onClear = if (emoji != null) ({ vm.remove(path) }) else null) { e ->
             vm.setObject(path, e.toJson()); picking = false

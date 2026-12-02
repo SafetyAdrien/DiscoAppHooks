@@ -2,6 +2,14 @@
 
 package app.discoapphooks.ui
 
+import androidx.compose.animation.core.animateFloat
+
+import androidx.compose.animation.core.LinearEasing
+
+import androidx.compose.animation.core.infiniteRepeatable
+
+import androidx.compose.animation.core.rememberInfiniteTransition
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
@@ -187,6 +195,11 @@ fun ImportSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
             animationSpec = tween(350), label = "border",
         )
         val busy = state !is DropState.Idle
+        // Dashes running round the frame: the phase slides one dash+gap per
+        // cycle, read in the draw phase only (redraws, no recomposition).
+        val march = rememberInfiniteTransition(label = "march").animateFloat(
+            1f, 0f, infiniteRepeatable(tween(400, easing = LinearEasing)), label = "phase",
+        )
         Box(
             Modifier
                 .fillMaxWidth()
@@ -195,12 +208,26 @@ fun ImportSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
                 .background(borderColor.copy(alpha = 0.06f))
                 .drawBehind {
                     val w = 1.5.dp.toPx()
+                    val rw = size.width - w
+                    val rh = size.height - w
+                    val r = minOf(16.dp.toPx(), rw / 2, rh / 2)
+                    // a whole number of "6 dp dash + 4 dp gap" around the frame,
+                    // so every gap is the same, even where the loop closes
+                    val perimeter = 2 * (rw - 2 * r) + 2 * (rh - 2 * r) + (2 * Math.PI * r).toFloat()
+                    val base = 10.dp.toPx()
+                    val period = perimeter / maxOf(1, Math.round(perimeter / base))
+                    val dash = period * 0.6f
+                    val gap = period - dash
                     drawRoundRect(
                         borderColor,
                         topLeft = androidx.compose.ui.geometry.Offset(w / 2, w / 2),
-                        size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w),
-                        cornerRadius = CornerRadius(16.dp.toPx()),
-                        style = Stroke(width = w, pathEffect = if (state is DropState.Success) null else PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))),
+                        size = androidx.compose.ui.geometry.Size(rw, rh),
+                        cornerRadius = CornerRadius(r),
+                        style = Stroke(
+                            width = w,
+                            pathEffect = if (state is DropState.Success) null
+                            else PathEffect.dashPathEffect(floatArrayOf(dash, gap), period * march.value),
+                        ),
                     )
                 }
                 .clickable(enabled = !busy) { picker.launch(kind.pick) }
@@ -279,7 +306,7 @@ private fun RotatingHint(lines: List<String>) {
 }
 
 @Composable
-private fun FileItem(
+internal fun FileItem(
     f: JsonObject,
     file: File,
     remoteUrl: String?,

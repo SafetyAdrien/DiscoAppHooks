@@ -1,6 +1,8 @@
-@file:OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package app.discoapphooks.ui
+
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -99,6 +101,15 @@ private var fieldIds = 0L
  * text field opens the keyboard. Text fields can only take the focus once
  * the user has touched the screen or pressed a key.
  */
+/**
+ * "Go to a problem": the JSON pointer aimed at. The field with this path
+ * takes it (scrolls into view, cursor in it); otherwise the box whose
+ * `issuePath` it is (opens and scrolls to its header).
+ */
+object IssueNav {
+    var target by mutableStateOf<String?>(null)
+}
+
 object UserInput {
     var started by mutableStateOf(false)
 }
@@ -356,8 +367,22 @@ fun DBox(
         null -> dc.border
     }
     val rotation by animateFloatAsState(if (open) 0f else -90f, label = "chevron")
+    val bringBox = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    if (issuePath != null) {
+        LaunchedEffect(issuePath) {
+            androidx.compose.runtime.snapshotFlow { IssueNav.target }.collect { target ->
+                if (target != issuePath) return@collect
+                kotlinx.coroutines.delay(450) // a field of this path goes first
+                if (IssueNav.target != issuePath) return@collect
+                IssueNav.target = null
+                setOpen(true)
+                bringBox.bringIntoView()
+            }
+        }
+    }
     Column(
         modifier
+            .bringIntoViewRequester(bringBox)
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = 1f + 0.02f * lift
@@ -443,6 +468,10 @@ private val boxOpenStates = androidx.compose.runtime.snapshots.SnapshotStateMap<
 
 /** Unfolds boxes from outside (e.g. "Connecter un bot" from a sheet). */
 fun openBoxes(vararg keys: String) { for (k in keys) boxOpenStates[k] = true }
+
+/** Open state of a foldable element that is not a DBox (same memory, so "Corriger" can open it). */
+fun isBoxOpen(key: String): Boolean = boxOpenStates[key] ?: false
+fun setBoxOpen(key: String, open: Boolean) { boxOpenStates[key] = open }
 
 /**
  * Drag & drop list of boxes (long press on a header). Each move is applied
@@ -642,6 +671,8 @@ fun DField(
     required: Boolean = false,
     /** Text Discord renders as markdown: shown live with its formatting. */
     markdown: MdLevel? = null,
+    /** Document path: "go to the problem" lands here and puts the cursor in the field. */
+    navPath: String? = null,
 ) {
     val dc = Dc.c
     val mdTransform = remember(markdown, dc) { markdown?.let { MarkdownTransformation(it, dc) } }
@@ -652,6 +683,26 @@ fun DField(
     val latestOnChange by rememberUpdatedState(onValueChange)
     val richActions = LocalRichActions.current
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val bringField = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    if (navPath != null) {
+        // watches the target without restarting when it is consumed
+        LaunchedEffect(navPath) {
+            androidx.compose.runtime.snapshotFlow { IssueNav.target }.collect { target ->
+                if (target != navPath) return@collect
+                IssueNav.target = null
+                kotlinx.coroutines.delay(150) // boxes still opening
+                bringField.bringIntoView()
+                UserInput.started = true
+                runCatching { focusRequester.requestFocus() }
+                // the boxes finish unfolding and the keyboard shrinks the
+                // screen: keep the field in sight through both
+                repeat(3) {
+                    kotlinx.coroutines.delay(300)
+                    bringField.bringIntoView()
+                }
+            }
+        }
+    }
     val myId = remember { ++fieldIds }
     val active = remember(rich, label) {
         ActiveField(
@@ -693,7 +744,8 @@ fun DField(
             },
             modifier = Modifier
                 .focusProperties { canFocus = UserInput.started }
-                .focusRequester(focusRequester),
+                .focusRequester(focusRequester)
+                .bringIntoViewRequester(bringField),
             singleLine = singleLine,
             minLines = minLines,
             maxLines = if (singleLine) 1 else 30,
@@ -803,6 +855,7 @@ fun PathField(
         tools = tools,
         required = required,
         markdown = markdown,
+        navPath = path,
         value = value ?: "",
         onValueChange = { vm.setText(path, it) },
         label = label,

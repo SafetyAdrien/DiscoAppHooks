@@ -2,6 +2,17 @@
 
 package app.discoapphooks.ui
 
+import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.rotate
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+
 
 import androidx.compose.ui.graphics.graphicsLayer
 
@@ -79,16 +90,51 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier, revealConnection
         }
     }
     LaunchedEffect(revealConnections) {
-        if (revealConnections > 0) listState.animateScrollToItem(if (vm.errorCount + vm.warningCount > 0) 1 else 0)
+        if (revealConnections > 0) listState.animateScrollToItem(0)
     }
+    val issueCount = vm.errorCount + vm.warningCount
+    val scope = rememberCoroutineScope()
+    /** Opens the boxes of the path, scrolls to it and puts the cursor in its field. */
+    fun goTo(rawPath: String) {
+        scope.launch {
+            val path = when {
+                // the profile is shared by every message (Intégrations › Webhooks › Profil)
+                Regex("^/messages/\\d+/data/(username|avatar_url)$").matches(rawPath) ->
+                    "/messages/0/data/" + rawPath.substringAfterLast('/')
+                // empty message: write in its content; empty embed: in its description
+                Regex("^/messages/\\d+$").matches(rawPath) && vm.messages.getOrNull(rawPath.substringAfterLast('/').toInt())?.child("data")?.isV2() != true ->
+                    "$rawPath/data/content"
+                Regex("^/messages/\\d+/data/embeds/\\d+$").matches(rawPath) -> "$rawPath/description"
+                else -> rawPath
+            }
+            openBoxes(*boxKeysFor(path, vm.doc).toTypedArray())
+            val profile = Regex("^/messages/0/data/(username|avatar_url)$").matches(path)
+            val msgIndex = Regex("^/messages/(\\d+)").find(path)?.groupValues?.get(1)?.toIntOrNull()
+            val msgKey = msgIndex?.let { vm.messages.getOrNull(it)?.key }
+            val item = if (profile || msgKey == null) 0 else 1 + shown.indexOfFirst { it.key == msgKey }.coerceAtLeast(0)
+            listState.animateScrollToItem(item)
+            // The field of the path takes it, otherwise the closest box (parent path).
+            var candidate = path
+            while (true) {
+                IssueNav.target = candidate
+                kotlinx.coroutines.delay(900)
+                if (IssueNav.target == null) break
+                candidate = candidate.substringBeforeLast('/', "")
+                if (candidate.isEmpty() || candidate == "/messages") {
+                    IssueNav.target = null
+                    break
+                }
+            }
+        }
+    }
+    Box(modifier.fillMaxSize()) {
     LazyColumn(
-        modifier.fillMaxSize().background(dc.bgPrimary),
+        Modifier.fillMaxSize().background(dc.bgPrimary),
         state = listState,
-        // bottom room so the end of the list can scroll above the preview bubble
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = LocalBottomInset.current + 24.dp),
+        // top: room for the problems pill; bottom: tab bar and preview bubble
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = if (issueCount > 0) 60.dp else 4.dp, bottom = LocalBottomInset.current + 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (vm.errorCount + vm.warningCount > 0) item(key = "issues") { IssuesBanner(vm) }
         item(key = "connections") { ConnectionsCard(vm) }
         items(shown, key = { it.key }) { m ->
             ReorderableItem(reorderState, key = m.key) { isDragging ->
@@ -110,8 +156,161 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier, revealConnection
         }
         item(key = "credits") { AppFooter(vm, full = false) }
     }
+    if (issueCount > 0) IssuesPopup(vm, ::goTo)
+    }
 }
 
+/**
+ * Boxes to open to reach a path: the `_key` of every element on the way
+ * (message, embed, field, component…) plus the sub-box holding the field
+ * (Fil, Options, Sondage, Corps, Images, Modal…).
+ */
+private fun boxKeysFor(path: String, doc: JsonObject): List<String> {
+    if (Regex("^/messages/0/data/(username|avatar_url)$").matches(path)) return listOf("connections", "targets", "webhook-profile")
+    val segs = path.trim('/').split('/').map { it.replace("~1", "/").replace("~0", "~") }
+    val keys = mutableListOf<String>()
+    var cur: kotlinx.serialization.json.JsonElement? = doc
+    var kind = ""   // kind of the last element passed: message, embed, component, item
+    var key = ""    // its key
+    var inData = false
+    for ((i, seg) in segs.withIndex()) {
+        // the field's sub-box, named after its element
+        when (kind) {
+            "message" -> when {
+                !inData && seg in listOf("thread_id", "reference") -> keys += "$key-thread"
+                inData && seg in listOf("thread_name", "applied_tags", "_thread") -> keys += "$key-thread"
+                inData && seg in listOf("flags", "allowed_mentions") -> keys += "$key-options"
+                inData && seg == "poll" -> keys += "$key-poll"
+                inData && seg == "_files" -> keys += "$key-files"
+            }
+            "embed" -> when (seg) {
+                "author" -> keys += "$key-author"
+                "title", "description", "url", "color" -> keys += "$key-body"
+                "fields" -> keys += "$key-fields"
+                "image", "thumbnail" -> keys += "$key-images"
+                "footer", "timestamp" -> keys += "$key-footer"
+            }
+            "component" -> if (seg == "_modal") keys += "$key-modal"
+        }
+        cur = when (val c = cur) {
+            is JsonObject -> c[seg]
+            is kotlinx.serialization.json.JsonArray -> seg.toIntOrNull()?.let { c.getOrNull(it) }
+            else -> null
+        } ?: break
+        if (seg == "data" && kind == "message") inData = true
+        val obj = cur as? JsonObject
+        if (obj != null && seg.toIntOrNull() != null) {
+            // an element of a list: its box is keyed by its own key
+            kind = when (segs.getOrNull(i - 1)) {
+                "messages" -> "message"
+                "embeds" -> "embed"
+                "components" -> "component"
+                else -> "item"
+            }
+            if (kind != "message") inData = false
+            key = obj.key
+            keys += key
+        }
+    }
+    return keys
+}
+
+
+/**
+ * Problems of the document: a floating pill at the top of the editor;
+ * tapped, it unfolds the list, and each problem leads straight to the
+ * field to fix ("Corriger").
+ */
+@Composable
+private fun BoxScope.IssuesPopup(vm: AppViewModel, goTo: (String) -> Unit) {
+    val dc = Dc.c
+    var open by remember { mutableStateOf(false) }
+    val errors = vm.errorCount
+    val warnings = vm.warningCount
+    val color = if (errors > 0) dc.danger else dc.warning
+    val issues = vm.shownIssues.sortedBy { if (it.severity == Severity.ERROR) 0 else 1 }
+    if (open) {
+        // tapping beside the list closes it
+        Box(
+            Modifier.matchParentSize().clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null,
+            ) { open = false },
+        )
+    }
+    Column(
+        Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            Modifier
+                .shadow(8.dp, CircleShape)
+                .clip(CircleShape)
+                .background(dc.solid(dc.bgFloating))
+                .border(1.dp, color.copy(alpha = 0.6f), CircleShape)
+                .clickable { open = !open }
+                .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (errors > 0) Icons.Rounded.Error else Icons.Rounded.Warning, null, tint = color, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (errors > 0) "$errors erreur${if (errors > 1) "s" else ""} à corriger"
+                else "$warnings avertissement${if (warnings > 1) "s" else ""}",
+                color = dc.header, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+            )
+            if (errors > 0 && warnings > 0) {
+                Spacer(Modifier.width(6.dp))
+                Text("· $warnings avertissement${if (warnings > 1) "s" else ""}", color = dc.muted, fontSize = 13.sp)
+            }
+            Spacer(Modifier.width(4.dp))
+            val rot by androidx.compose.animation.core.animateFloatAsState(if (open) 180f else 0f, label = "chevron")
+            Icon(Icons.Rounded.ExpandMore, null, tint = dc.interactive, modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = rot })
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            open,
+            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
+            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically(),
+        ) {
+            Column(
+                Modifier
+                    .padding(top = 8.dp)
+                    .fillMaxWidth()
+                    .shadow(12.dp, Shapes.lg)
+                    .clip(Shapes.lg)
+                    .background(dc.solid(dc.bgFloating))
+                    .border(1.dp, dc.divider, Shapes.lg)
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+            ) {
+                if (errors > 0) {
+                    Text(
+                        "Discord refuserait ces messages en l'état", color = dc.muted, fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+                issues.take(60).forEachIndexed { i, issue ->
+                    if (i > 0) HorizontalDivider(color = dc.divider, modifier = Modifier.padding(start = 42.dp))
+                    val err = issue.severity == Severity.ERROR
+                    Row(
+                        Modifier.fillMaxWidth().clickable { open = false; goTo(issue.path) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(if (err) Icons.Rounded.Error else Icons.Rounded.Warning, null, tint = if (err) dc.danger else dc.warning, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(describePath(issue.path), fontSize = 12.sp, color = dc.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(issue.message, fontSize = 14.sp, color = dc.text)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text("Corriger", color = dc.link, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Rounded.ChevronRight, null, tint = dc.link, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
 
 /** Human readable location of an issue path. */
 fun describePath(path: String): String {
@@ -136,6 +335,9 @@ fun describePath(path: String): String {
                 "accessory" -> "Accessoire"; "media" -> "Média"; "thread_name" -> "Titre du post"
                 "reference" -> "Lien du message"; "custom_id" -> "Custom ID"; "image" -> "Image"
                 "thumbnail" -> "Miniature"; "color" -> "Couleur"; "timestamp" -> "Horodatage"
+                "_thread" -> "Nouveau fil"; "thread_id" -> "ID du fil"; "applied_tags" -> "Tags"
+                "poll" -> "Sondage"; "question" -> "Question"; "answers" -> "Réponses"; "_modal" -> "Modal"
+                "_files" -> "Fichiers"; "embeds" -> "Embeds"; "fields" -> "Champs"; "components" -> "Composants"
                 else -> p
             }
         }
@@ -144,31 +346,6 @@ fun describePath(path: String): String {
     return out.joinToString(" › ")
 }
 
-@Composable
-private fun IssuesBanner(vm: AppViewModel) {
-    val dc = Dc.c
-    val errors = vm.errorCount
-    val warnings = vm.warningCount
-    DBox(
-        "issues", if (errors > 0) "$errors erreur${if (errors > 1) "s" else ""} à corriger" else "$warnings avertissement${if (warnings > 1) "s" else ""}",
-        accent = if (errors > 0) dc.danger else dc.warning,
-        subtitle = if (errors > 0) "Discord refuserait ces messages en l'état" else null,
-    ) {
-        for (issue in vm.snapshot.issues.take(40)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Icon(
-                    if (issue.severity == Severity.ERROR) Icons.Rounded.Error else Icons.Rounded.Warning, null,
-                    tint = if (issue.severity == Severity.ERROR) dc.danger else dc.warning, modifier = Modifier.size(16.dp).padding(top = 2.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Column {
-                    Text(describePath(issue.path), fontSize = 12.sp, color = dc.muted)
-                    Text(issue.message, fontSize = 14.sp, color = dc.text)
-                }
-            }
-        }
-    }
-}
 
 // ── webhooks & bots ────────────────────────────────────────────────────
 
@@ -556,11 +733,13 @@ private fun WebhookProfileBox(vm: AppViewModel) {
             DField(
                 first.str("username").orEmpty(), { vm.setProfile("username", it) }, "Nom d'utilisateur",
                 maxLength = vm.limits.username.toInt(), placeholder = hook.name, error = issueAt("/messages/0/data/username"),
+                navPath = "/messages/0/data/username",
             )
         }
         DField(
             first.str("avatar_url").orEmpty(), { vm.setProfile("avatar_url", it) }, "URL de l'avatar",
             placeholder = "Avatar de « ${hook.name} »", keyboardType = KeyboardType.Uri, error = issueAt("/messages/0/data/avatar_url"),
+            navPath = "/messages/0/data/avatar_url",
         )
         Hint(
             if (mixed) "Tes messages avaient des profils différents : modifier ici applique le même à tous."
@@ -678,32 +857,72 @@ private fun ForumTagPicker(vm: AppViewModel, d: String, data: JsonObject, forum:
 }
 
 /** Files of the message: opens the import sheet (no writing anchor). */
+/**
+ * Files of the message: same row as before, now foldable. Unfolded, it
+ * lists the imported files (thumbnail, size, spoiler, remove) and, below,
+ * the button that opens the import sheet.
+ */
 @Composable
 private fun FilesBox(vm: AppViewModel, index: Int, key: String, d: String, data: JsonObject) {
     val dc = Dc.c
     val actions = LocalRichActions.current
-    val files = data.arr("_files") + data.arr("attachments")
-    Row(
+    val local = data.arr("_files")
+    val remote = data.arr("attachments")
+    val files = remote + local
+    val stateKey = "$key-files"
+    val open = isBoxOpen(stateKey)
+    val rot by androidx.compose.animation.core.animateFloatAsState(if (open) 90f else 0f, label = "files")
+    Column(
         Modifier
             .fillMaxWidth()
             .clip(Shapes.md)
             .background(dc.bgPrimary)
-            .border(1.dp, if (severityUnder("$d/_files") == Severity.ERROR) dc.danger else dc.border, Shapes.md)
-            .clickable {
-                actions?.openImport(ActiveField(-1, null, RichTarget(index, d), { "" }, {}, {}))
-            }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .border(1.dp, if (severityUnder("$d/_files") == Severity.ERROR) dc.danger else dc.border, Shapes.md),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("Fichiers", color = dc.header, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            Text(
-                if (files.isEmpty()) "Images, vidéos, documents…" else files.joinToString { it.str("filename") ?: "?" },
-                color = dc.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { setBoxOpen(stateKey, !open) }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Fichiers", color = dc.header, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(
+                    if (files.isEmpty()) "Images, vidéos, documents…" else files.joinToString { it.str("filename") ?: "?" },
+                    color = dc.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (files.isNotEmpty()) Badge(files.size.toString())
+            Icon(Icons.Rounded.ChevronRight, if (open) "Replier" else "Déplier", tint = dc.interactive, modifier = Modifier.rotate(rot))
         }
-        if (files.isNotEmpty()) Badge(files.size.toString())
-        Icon(Icons.Rounded.ChevronRight, null, tint = dc.interactive)
+        AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (f in remote) key("r" + (f.str("id") ?: f.hashCode())) {
+                    FileItem(f, java.io.File(""), remoteUrl = f.str("url"), sub = "Déjà sur Discord", onSpoiler = null, onRemove = null)
+                }
+                local.forEachIndexed { fi, f ->
+                    key(f.key) {
+                        val p = "$d/_files/$fi"
+                        FileItem(
+                            f, java.io.File(f.str("path") ?: ""), remoteUrl = null, sub = "attachment://${f.str("filename")}",
+                            onSpoiler = { vm.setBool("$p/spoiler", it) },
+                            onRemove = { vm.remove(p) },
+                        )
+                    }
+                }
+                if (files.isEmpty()) Hint("Aucun fichier importé pour l'instant.", Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                DButton(
+                    if (files.isEmpty()) "Importer des fichiers" else "Importer d'autres fichiers",
+                    { actions?.openImport(ActiveField(-1, null, RichTarget(index, d), { "" }, {}, {})) },
+                    icon = Icons.Rounded.UploadFile, kind = BtnKind.SECONDARY, modifier = Modifier.fillMaxWidth(),
+                    enabled = files.size < 10,
+                )
+            }
+        }
     }
 }
 

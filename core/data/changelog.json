@@ -1,6 +1,19 @@
 {
   "versions": [
     {
+      "version": "beta-0.9.6",
+      "date": "2026-12-02",
+      "title": "Erreurs à corriger en un geste",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "change", "text": "Les erreurs et avertissements passent dans une pastille flottante en haut de l'éditeur (« 2 erreurs à corriger · 1 avertissement »). Touchée, elle déplie la liste des problèmes, avec l'endroit de chacun." },
+        { "kind": "feature", "text": "« Corriger » amène directement au problème : les bonnes sections s'ouvrent, l'éditeur défile jusqu'au champ et le curseur s'y place." },
+        { "kind": "change", "text": "Boutons et menus déroulants : l'emoji choisi s'affiche en tuile, avec une croix rouge sur son coin pour le retirer d'un geste. Touche l'emoji pour en changer." },
+        { "kind": "change", "text": "« Fichiers » se déplie maintenant dans le message : tu y vois les images et fichiers importés (aperçu, taille, spoiler, retirer), avec en dessous le bouton qui ouvre le volet d'importation." },
+        { "kind": "visual", "text": "Volet d'importation : les tirets bleus du cadre « Importer un fichier » tournent maintenant en continu autour du cadre, avec un écart identique entre chaque tiret, y compris dans les coins." }
+      ]
+    },
+    {
       "version": "beta-0.9.5",
       "date": "2026-11-29",
       "title": "Nouvelle icône et icônes au choix",
