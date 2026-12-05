@@ -685,7 +685,7 @@ fun MessageEditor(vm: AppViewModel, index: Int, m: JsonObject, count: Int, handl
         if (!v2) {
             PathField(
                 vm, "$d/content", data.str("content"), "Contenu", singleLine = false, minLines = 3,
-                maxLength = vm.limits.content.toInt(), placeholder = "Écris ton message… (markdown Discord)", tools = true, markdown = MdLevel.FULL,
+                maxLength = vm.limits.content.toInt(), placeholder = "Écris ton message… (markdown Discord)", tools = true, markdown = MdLevel.FULL, resizable = true,
             )
         }
         ThreadBox(vm, m, base, data)
@@ -995,7 +995,7 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
             PathField(vm, "$p/url", e.str("url"), "URL du titre", keyboardType = KeyboardType.Uri, placeholder = "https://…")
             PathField(
                 vm, "$p/description", e.str("description"), "Description", singleLine = false, minLines = 3,
-                maxLength = vm.limits.embedDescription.toInt(), tools = true, markdown = MdLevel.FULL,
+                maxLength = vm.limits.embedDescription.toInt(), tools = true, markdown = MdLevel.FULL, resizable = true,
             )
             ColorField("Couleur", color, { vm.setNumber("$p/color", it) })
         }

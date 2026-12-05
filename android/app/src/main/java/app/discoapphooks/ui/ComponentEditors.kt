@@ -144,7 +144,7 @@ private fun ComponentItem(
         when (type) {
             CT.TEXT_DISPLAY -> PathField(
                 vm, "$p/content", c.str("content"), "Contenu", singleLine = false, minLines = 3,
-                maxLength = vm.limits.v2TotalText.toInt(), tools = true, markdown = MdLevel.FULL,
+                maxLength = vm.limits.v2TotalText.toInt(), tools = true, markdown = MdLevel.FULL, resizable = true,
             )
             CT.CONTAINER -> {
                 ColorField("Couleur d'accent", c.long("accent_color")) { vm.setNumber("$p/accent_color", it) }
@@ -197,7 +197,7 @@ private fun SectionEditor(vm: AppViewModel, p: String, c: JsonObject, data: Json
         key(t.key) {
             val tp = "$p/components/$ti"
             Row {
-                PathField(vm, "$tp/content", t.str("content"), "Texte ${ti + 1}", singleLine = false, minLines = 2, modifier = Modifier.weight(1f), tools = true, markdown = MdLevel.FULL)
+                PathField(vm, "$tp/content", t.str("content"), "Texte ${ti + 1}", singleLine = false, minLines = 2, modifier = Modifier.weight(1f), tools = true, markdown = MdLevel.FULL, resizable = true)
                 Column {
                     Spacer(Modifier.height(20.dp))
                     IconAction(Icons.Rounded.Close, "Retirer ce texte", { vm.remove(tp) }, enabled = texts.size > 1, tint = Dc.c.danger)
