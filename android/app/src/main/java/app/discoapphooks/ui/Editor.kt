@@ -880,9 +880,9 @@ private fun FilesBox(vm: AppViewModel, index: Int, key: String, d: String, data:
     Column(
         Modifier
             .fillMaxWidth()
+            .fieldOutline(severityAt("$d/_files") == Severity.ERROR, Shapes.md)
             .clip(Shapes.md)
-            .background(dc.bgPrimary)
-            .border(1.dp, if (severityUnder("$d/_files") == Severity.ERROR) dc.danger else dc.border, Shapes.md),
+            .background(dc.bgPrimary),
     ) {
         Row(
             Modifier

@@ -166,7 +166,7 @@ pub fn parse_feed(v: &Value) -> Option<UpdateInfo> {
             version: tag.strip_prefix(['v', 'V']).filter(|t| t.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(tag).into(),
             title: get_str(v, "name").unwrap_or(tag).into(),
             date: get_str(v, "published_at").unwrap_or("").chars().take(10).collect(),
-            notes: get_str(v, "body").unwrap_or("").into(),
+            notes: strip_html(get_str(v, "body").unwrap_or("")),
             apk_url: apk.and_then(|a| get_str(a, "browser_download_url")).map(Into::into),
             apk_size: apk.and_then(|a| a.get("size")).and_then(Value::as_u64).unwrap_or(0),
             page_url: get_str(v, "html_url").map(Into::into),
@@ -304,6 +304,37 @@ pub fn download_update(url: String, dest_path: String) -> Result<u64> {
     download(&url, &dest_path)
 }
 
+/// GitHub release notes may hold HTML (contributors' avatars:
+/// `<a href…><img…></a> Name`) that the app's markdown would show raw:
+/// those tags go, their text stays.
+fn strip_html(body: &str) -> String {
+    const TAGS: [&str; 16] = ["a", "img", "br", "p", "div", "span", "details", "summary", "sub", "sup", "b", "i", "strong", "em", "picture", "source"];
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + 1..];
+        let name: String = tail.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        let end = tail.find('>');
+        match end {
+            Some(e) if TAGS.contains(&name.to_ascii_lowercase().as_str()) => rest = &tail[e + 1..],
+            _ => {
+                out.push('<');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    // "-  Name" left by a removed avatar
+    out.lines().map(|l| {
+        let t = l.trim_end();
+        match t.trim_start().strip_prefix("- ").or_else(|| t.trim_start().strip_prefix("* ")) {
+            Some(item) => format!("{}- {}", &t[..t.len() - t.trim_start().len()], item.trim_start()),
+            None => t.to_string(),
+        }
+    }).collect::<Vec<_>>().join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +410,11 @@ mod tests {
         let m = parse_feed(&json!({"version":"0.3.1","apk_url":"https://h/x.apk","size":7})).unwrap();
         assert_eq!(m.version, "0.3.1");
         assert!(parse_feed(&json!({"nope":1})).is_none());
+    }
+
+    #[test]
+    fn release_notes_without_html() {
+        let body = "## Contributeurs\n- <a href=\"https://github.com/X\"><img src=\"https://github.com/X.png?size=40\" width=\"20\"></a> X\nHeure <t:1700000000:R> et 2 < 3";
+        assert_eq!(strip_html(body), "## Contributeurs\n- X\nHeure <t:1700000000:R> et 2 < 3");
     }
 }

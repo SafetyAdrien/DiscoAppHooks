@@ -147,7 +147,12 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     var emojiFor by remember { mutableStateOf<ActiveField?>(null) }
     // Jump to a section of the "Vous" tab: (section id, request counter)
     var settingsJump by remember { mutableStateOf<Pair<String, Int>?>(null) }
-    val jumpTo = { target: String -> section = Tab.YOU; settingsOpen = true; settingsJump = target to ((settingsJump?.second ?: 0) + 1) }
+    // a jump is used once: reopening the settings later starts at the top
+    LaunchedEffect(settingsOpen) { if (!settingsOpen) settingsJump = null }
+    val jumpTo = { target: String ->
+        section = Tab.YOU; settingsOpen = true; themesOpen = false; iconOpen = false
+        settingsJump = target to ((settingsJump?.second ?: 0) + 1)
+    }
     val goToAbout = { jumpTo("about") }
     // "Connecter un bot" → Éditeur › Intégrations › Bot, unfolded
     var revealBots by remember { mutableIntStateOf(0) }
@@ -209,7 +214,8 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                         else -> null
                     },
                     onMenu = { menu = true },
-                    onSend = { focusManager.clearFocus(); showSend = true },
+                    // going to send: every error and warning shows
+                    onSend = { focusManager.clearFocus(); vm.revealIssues(); showSend = true },
                 )
             },
         ) { pad ->

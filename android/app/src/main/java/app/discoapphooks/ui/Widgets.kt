@@ -26,6 +26,12 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -52,6 +58,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
@@ -137,10 +145,59 @@ object UserInput {
 /** Inside an action sheet rows are separated by 1 dp gaps instead of dividers. */
 private val LocalInMenu = staticCompositionLocalOf { false }
 
+/**
+ * Outline of a field: the usual 1 dp border, or, on an error, the eye-catcher:
+ * a fine red line (1 px) inside a soft blurred halo that slowly breathes.
+ * Goes before the field's `clip` (the halo spills a little outside).
+ */
+@Composable
+fun Modifier.fieldOutline(error: Boolean, shape: Shape): Modifier {
+    val dc = Dc.c
+    if (!error) return border(1.dp, dc.border, shape)
+    val pulse by rememberInfiniteTransition(label = "error").animateFloat(
+        0.3f, 1f, infiniteRepeatable(tween(1000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "pulse",
+    )
+    val red = dc.danger
+    return drawWithContent {
+        drawContent()
+        val outline = shape.createOutline(size, layoutDirection, this)
+        // the blur: wider and fainter strokes around the line
+        for ((w, a) in HALO) {
+            drawOutline(outline, red.copy(alpha = a * pulse), style = androidx.compose.ui.graphics.drawscope.Stroke(w.toPx()))
+        }
+        drawOutline(outline, red.copy(alpha = 0.45f + 0.55f * pulse), style = androidx.compose.ui.graphics.drawscope.Stroke(1f))
+    }
+}
+
+private val HALO = listOf(7.dp to 0.05f, 5.dp to 0.08f, 3.dp to 0.12f, 1.5.dp to 0.18f)
+
 @Composable
 fun issueAt(path: String): Issue? {
     val list = LocalIssues.current[path] ?: return null
     return list.firstOrNull { it.severity == Severity.ERROR } ?: list.firstOrNull()
+}
+
+/**
+ * Parts of a box that have no field of their own: an issue there (too many
+ * components, missing accessory…) is the box's own issue.
+ */
+private val OWN_PARTS = setOf("data", "data/embeds", "data/components", "components", "options", "answers", "accessory", "items", "media")
+
+/**
+ * Severity of the issues *on* the element at [path] (not inside its
+ * children): only the real place of an error gets the red outline.
+ */
+@Composable
+fun severityAt(path: String): Severity? {
+    var result: Severity? = null
+    for ((p, list) in LocalIssues.current) {
+        if (p != path && !(p.startsWith("$path/") && p.removePrefix("$path/") in OWN_PARTS)) continue
+        for (i in list) {
+            if (i.severity == Severity.ERROR) return Severity.ERROR
+            result = Severity.WARNING
+        }
+    }
+    return result
 }
 
 @Composable
@@ -407,14 +464,11 @@ fun DBox(
     // Keyed by the element's stable key, not by position: survives drag & drop.
     val open = boxOpenStates[stateKey] ?: initiallyOpen
     val setOpen = { v: Boolean -> boxOpenStates[stateKey] = v }
+    // header icon: something to fix in here (or deeper); outline: only on the box itself
     val severity = issuePath?.let { severityUnder(it) }
+    val own = issuePath?.let { severityAt(it) }
     val shape: Shape = if (level == 0) Shapes.lg else Shapes.md
     val bg = if (level % 2 == 0) dc.bgSecondary else dc.bgPrimary
-    val borderColor = when (severity) {
-        Severity.ERROR -> dc.danger
-        Severity.WARNING -> dc.warning.copy(alpha = 0.7f)
-        null -> dc.border
-    }
     val rotation by animateFloatAsState(if (open) 0f else -90f, label = "chevron")
     val bringBox = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
     if (issuePath != null) {
@@ -438,9 +492,16 @@ fun DBox(
                 scaleY = 1f + 0.02f * lift
             }
             .shadow((10 * lift).dp, shape, clip = false)
+            .then(
+                when {
+                    dragging -> Modifier.border(2.dp, dc.brand, shape)
+                    own == Severity.ERROR -> Modifier.fieldOutline(true, shape)
+                    own == Severity.WARNING -> Modifier.border(1.dp, dc.warning.copy(alpha = 0.7f), shape)
+                    else -> Modifier.border(1.dp, dc.border, shape)
+                },
+            )
             .clip(shape)
             .background(bg)
-            .border(if (dragging) 2.dp else 1.dp, if (dragging) dc.brand else borderColor, shape)
             .then(
                 if (accent != null) Modifier.drawBehind {
                     drawRoundRect(accent, size = Size(4.dp.toPx(), size.height), cornerRadius = CornerRadius(2.dp.toPx()))
@@ -890,9 +951,9 @@ fun DField(
                         .fillMaxWidth()
                         .then(if (resizable && resizedTo > 0f) Modifier.heightIn(min = resizedTo.dp) else Modifier)
                         .onSizeChanged { boxHeightPx = it.height }
+                        .fieldOutline(isErr || over, Shapes.md)
                         .clip(Shapes.md)
-                        .background(dc.input)
-                        .border(1.dp, if (isErr || over) dc.danger else dc.border, Shapes.md),
+                        .background(dc.input),
                 ) {
                     Row(
                         Modifier

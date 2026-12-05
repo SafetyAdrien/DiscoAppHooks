@@ -369,8 +369,8 @@ fun EmojiField(vm: AppViewModel, path: String, emoji: JsonObject?) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.padding(top = 7.dp, end = 7.dp)) {
                     Box(
-                        Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(dc.input)
-                            .border(1.dp, if (issueAt(path) != null) dc.danger else dc.border, RoundedCornerShape(12.dp))
+                        Modifier.size(52.dp).fieldOutline(issueAt(path) != null, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp)).background(dc.input)
                             .clickable { picking = true },
                         contentAlignment = Alignment.Center,
                     ) { EmojiView(emoji, 30.dp) }

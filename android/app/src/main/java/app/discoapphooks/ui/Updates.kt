@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package app.discoapphooks.ui
 
 import androidx.compose.animation.*
@@ -15,6 +17,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -100,7 +106,8 @@ fun UpdateBanner(vm: AppViewModel, onOpen: () -> Unit, modifier: Modifier = Modi
                 .clip(Shapes.lg)
                 .background(noticeColor())
                 .border(1.dp, Color.White.copy(alpha = 0.10f), Shapes.lg)
-                .clickable { vm.banner = null; onOpen() }
+                // available → the update card and its button; just installed → its notes
+                .clickable { vm.banner = null; if (b is AppViewModel.Banner.Installed) vm.showWhatsNew() else onOpen() }
                 .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -126,16 +133,15 @@ private fun kindInfo(k: ChangeKind): Triple<String, ImageVector, Long> = when (k
     ChangeKind.TECHNICAL -> Triple("Technique", Icons.Rounded.Memory, 0xFF949BA4)
 }
 
-/** "À propos" group: app name, update right below it, full changelog. */
+/**
+ * "À propos" group: app name, update right below it, full changelog.
+ * [focusUpdate] changes (update popup touched) → the update card puts itself
+ * in sight, its button above the tab bar.
+ */
 @Composable
-fun AboutGroup(vm: AppViewModel, highlight: Boolean) {
+fun AboutGroup(vm: AppViewModel, focusUpdate: Int = 0, viewportPx: () -> Int = { 0 }) {
     val dc = Dc.c
-    val glow by animateFloatAsState(if (highlight) 1f else 0f, tween(600), label = "glow")
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .border((2 * glow).dp, dc.brand.copy(alpha = glow), Shapes.lg),
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         SettingsGroup("À propos") {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 ThingIcon(Icons.Rounded.Webhook, 48.dp)
@@ -146,7 +152,7 @@ fun AboutGroup(vm: AppViewModel, highlight: Boolean) {
                 }
             }
             // ── update, right under the app name
-            UpdateCard(vm)
+            UpdateCard(vm, focusUpdate, viewportPx)
             MenuDivider()
             SettingsRow("Nouveautés de cette version", Icons.Rounded.NewReleases, subtitle = "Notes de version de la ${BuildConfig.VERSION_NAME}", onClick = { vm.showWhatsNew() })
             MenuDivider()
@@ -159,14 +165,37 @@ fun AboutGroup(vm: AppViewModel, highlight: Boolean) {
 }
 
 @Composable
-private fun UpdateCard(vm: AppViewModel) {
+private fun UpdateCard(vm: AppViewModel, focus: Int, viewportPx: () -> Int) {
     val dc = Dc.c
     val info = vm.update
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val bottomInset = LocalBottomInset.current
+    val requester = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    var cardHeight by remember { mutableIntStateOf(0) }
+    // bottom of the update button, from the top of the card (0 = no button)
+    var buttonBottom by remember { mutableIntStateOf(0) }
+    LaunchedEffect(focus) {
+        if (focus == 0) return@LaunchedEffect
+        delay(250) // "À propos" just scrolled in: let the card lay out
+        with(density) {
+            val above = 20.dp.toPx()
+            val below = bottomInset.toPx() + 20.dp.toPx() // the floating tab bar covers the bottom
+            val room = viewportPx() - above - below
+            val end = (if (buttonBottom > 0) buttonBottom else cardHeight).toFloat()
+            // the whole card if it fits, otherwise down to its button
+            val top = if (cardHeight <= room || room <= 0f) -above else end - room - above
+            requester.bringIntoView(androidx.compose.ui.geometry.Rect(0f, top, 1f, end + below))
+        }
+    }
+    val placeButton = Modifier.onGloballyPositioned { buttonBottom = (it.positionInParent().y + it.size.height).toInt() }
+    Column(
+        Modifier.fillMaxWidth().bringIntoViewRequester(requester).padding(horizontal = 16.dp).padding(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         AnimatedContent(info != null, label = "upd") { available ->
             if (available && info != null) {
                 Column(
-                    Modifier.fillMaxWidth().clip(Shapes.lg).background(noticeColor()).padding(14.dp),
+                    Modifier.fillMaxWidth().onSizeChanged { cardHeight = it.height }.clip(Shapes.lg).background(noticeColor()).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     val fg = NoticeText
@@ -191,9 +220,9 @@ private fun UpdateCard(vm: AppViewModel) {
                                 Text("Téléchargement… ${(progress * 100).toInt()} %", color = fg.copy(alpha = 0.7f), fontSize = 13.sp)
                             }
                         }
-                        vm.downloadedApk != null -> DButton("Installer", { vm.installUpdate() }, icon = Icons.Rounded.InstallMobile, modifier = Modifier.fillMaxWidth())
-                        info.apkUrl != null -> DButton("Télécharger et installer", { vm.downloadUpdate() }, icon = Icons.Rounded.Download, modifier = Modifier.fillMaxWidth())
-                        info.pageUrl != null -> DButton("Ouvrir la page de la version", { vm.openUrl(info.pageUrl!!) }, icon = Icons.Rounded.OpenInBrowser, modifier = Modifier.fillMaxWidth())
+                        vm.downloadedApk != null -> DButton("Installer", { vm.installUpdate() }, icon = Icons.Rounded.InstallMobile, modifier = placeButton.fillMaxWidth())
+                        info.apkUrl != null -> DButton("Télécharger et installer", { vm.downloadUpdate() }, icon = Icons.Rounded.Download, modifier = placeButton.fillMaxWidth())
+                        info.pageUrl != null -> DButton("Ouvrir la page de la version", { vm.openUrl(info.pageUrl!!) }, icon = Icons.Rounded.OpenInBrowser, modifier = placeButton.fillMaxWidth())
                     }
                 }
             } else {

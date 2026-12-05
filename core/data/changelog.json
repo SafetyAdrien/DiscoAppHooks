@@ -1,6 +1,20 @@
 {
   "versions": [
     {
+      "version": "beta-0.13.1",
+      "date": "2026-12-05",
+      "title": "Mise à jour au bon endroit",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "fix", "text": "Toucher la popup « Mise à jour disponible » amène maintenant pile sur la carte de la mise à jour : ses nouveautés et le bouton « Télécharger et installer », bien visible au-dessus de la barre d'onglets." },
+        { "kind": "fix", "text": "La popup « Mis à jour » ouvre directement les nouveautés de la version installée." },
+        { "kind": "fix", "text": "Les notes de mise à jour n'affichent plus de code HTML brut (avatars des contributeurs)." },
+        { "kind": "fix", "text": "Rouvrir les paramètres après être passé par la popup ne redescend plus tout seul vers « À propos »." },
+        { "kind": "visual", "text": "Erreurs : le contour rouge n'apparaît plus qu'à l'endroit réel de l'erreur (le champ, ou l'élément lui-même s'il est en cause), plus sur les messages, embeds et sections qui le contiennent, qui gardent seulement leur icône « ! ». Ce contour devient un trait fin (1 px) entouré d'un léger halo flou, qui pulse doucement." },
+        { "kind": "change", "text": "Les erreurs et avertissements ne s'affichent plus pendant que tu écris : ils apparaissent quand l'app démarre (ceux du brouillon rouvert) et quand tu appuies sur Envoyer. Une erreur corrigée disparaît aussitôt ; si elle revient, elle attend le prochain démarrage ou le prochain envoi." }
+      ]
+    },
+    {
       "version": "beta-0.13",
       "date": "2026-12-05",
       "title": "Sauvegardes, modèles et historique",

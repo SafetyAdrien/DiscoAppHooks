@@ -42,6 +42,7 @@ import uniffi.discohook_core.MessageDisplay
 import uniffi.discohook_core.ThemeColors
 import uniffi.discohook_core.ThemePalette
 import java.text.DateFormat
+import kotlinx.coroutines.flow.first
 import java.util.Date
 
 @Composable
@@ -75,16 +76,13 @@ fun SettingsScreen(vm: AppViewModel, onOpenThemes: () -> Unit, onOpenIcon: () ->
     val dc = Dc.c
     val s = vm.settings
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    var highlight by remember { mutableStateOf<String?>(null) }
-    // "À propos" requested from elsewhere (update popup)
+    // update popup touched → "À propos", then its update card places itself
+    var updateFocus by remember { mutableIntStateOf(0) }
     LaunchedEffect(jump) {
-        val target = jump?.first ?: return@LaunchedEffect
-        kotlinx.coroutines.delay(120)
-        val index = listState.layoutInfo.totalItemsCount - 1
-        if (index >= 0) listState.animateScrollToItem(index)
-        highlight = target
-        kotlinx.coroutines.delay(1600)
-        highlight = null
+        if (jump?.first != "about") return@LaunchedEffect
+        val count = androidx.compose.runtime.snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+        listState.animateScrollToItem(count - 2) // "À propos" comes right before the footer
+        updateFocus++
     }
     LazyColumn(
         Modifier.fillMaxSize().background(dc.bgPrimary),
@@ -136,7 +134,7 @@ fun SettingsScreen(vm: AppViewModel, onOpenThemes: () -> Unit, onOpenIcon: () ->
                 }
             }
         }
-        item(key = "about") { AboutGroup(vm, highlight == "about") }
+        item(key = "about") { AboutGroup(vm, updateFocus) { listState.layoutInfo.viewportSize.height } }
         item(key = "footer") { AppFooter(vm, full = true) }
     }
 }

@@ -85,25 +85,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var flushJob: Job? = null
 
     /**
-     * Messages just added and not edited yet (key → data at creation): a
-     * brand-new message is empty on purpose, so its "empty message" errors
-     * stay hidden until the user starts filling it (Discord would still
-     * refuse it at send time).
+     * Errors and warnings show at two moments only: when the app starts (those
+     * of the reopened draft) and when the user goes to send. In between, new
+     * ones stay hidden; a fixed one goes away, and if it comes back it waits
+     * for the next of those moments. Keys: path with element keys instead of
+     * indexes (survive moves) + severity. (Declared before the init below.)
      */
-    private val freshMessages = mutableMapOf<String, String>()
+    private val revealed = mutableSetOf<String>()
 
-    /**
-     * Same for elements just added (text, field, button, poll…): they start
-     * empty, so their errors wait until the user touches them.
-     * Path → element JSON when added. (Declared before the init below.)
-     */
-    private val freshItems = mutableMapOf<String, String>()
-
-    /** Issues shown in the editor (fresh messages excluded). */
+    /** Issues shown in the editor (the revealed ones). */
     var shownIssues: List<Issue> by mutableStateOf(emptyList()); private set
 
     init {
         applySnapshot(snapshot, schedule = false)
+        revealIssues() // the app (re)starts: the draft's errors show
     }
 
     val messages: List<JsonObject> get() = doc.arr("messages")
@@ -121,18 +116,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (schedule) scheduleFlush()
     }
 
-    private fun markFresh(path: String) {
-        doc.at(path)?.let { freshItems[path] = it.toString() }
+    /** "/messages/1/data/embeds/0/title" → "/#msgKey/data/embeds/#embedKey/title": stable through moves. */
+    private fun stableKey(issue: Issue): String {
+        var cur: kotlinx.serialization.json.JsonElement? = doc
+        val out = StringBuilder()
+        for (seg in issue.path.split('/').drop(1)) {
+            val node = cur
+            cur = when (node) {
+                is JsonObject -> node[seg]
+                is kotlinx.serialization.json.JsonArray -> seg.toIntOrNull()?.let { node.getOrNull(it) }
+                else -> null
+            }
+            val k = (cur as? JsonObject)?.let { it.str("_key") ?: it.str("_id") }
+            out.append('/').append(if (node is kotlinx.serialization.json.JsonArray && k != null) "#$k" else seg)
+        }
+        return "$out|${issue.severity}"
+    }
+
+    /** Shows every current error and warning (app start, going to send). */
+    fun revealIssues() {
+        revealed += snapshot.issues.map(::stableKey)
         refilterIssues()
     }
 
     private fun refilterIssues() {
-        val msgs = doc.arr("messages")
-        freshMessages.entries.removeAll { (k, data) -> msgs.firstOrNull { it.key == k }?.child("data")?.toString() != data }
-        freshItems.entries.removeAll { (path, json) -> doc.at(path)?.toString() != json }
-        val hidden = msgs.mapIndexedNotNull { i, m -> if (m.key in freshMessages) "/messages/$i" else null } + freshItems.keys
-        shownIssues = if (hidden.isEmpty()) snapshot.issues
-        else snapshot.issues.filter { iss -> hidden.none { iss.path == it || iss.path.startsWith("$it/") } }
+        val keyed = snapshot.issues.associateWith(::stableKey)
+        revealed.retainAll(keyed.values.toSet()) // fixed: forgotten
+        shownIssues = snapshot.issues.filter { keyed[it] in revealed }
         issues = shownIssues.groupBy { it.path }
     }
 
@@ -173,21 +183,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setNumber(path: String, n: Long?) = if (n == null) remove(path) else setJson(path, n.toString())
     fun setObject(path: String, o: JsonObject) = setJson(path, o.toString())
     fun remove(path: String) = edit { remove(path) }
-    fun insertTemplate(arrayPath: String, kind: String, index: Long = -1): Boolean {
-        if (!edit { insertTemplate(arrayPath, index, kind) }) return false
-        val size = (doc.at(arrayPath) as? kotlinx.serialization.json.JsonArray)?.size ?: return true
-        markFresh("$arrayPath/${if (index < 0 || index >= size) size - 1 else index}")
-        return true
-    }
+    fun insertTemplate(arrayPath: String, kind: String, index: Long = -1): Boolean = edit { insertTemplate(arrayPath, index, kind) }
 
     /** Replaces the value at [path] with a blank template (e.g. a section's accessory). */
     fun setTemplate(path: String, kind: String) {
-        if (setJsonOk(path, uniffi.discohook_core.templateJson(kind))) markFresh(path)
+        setJson(path, uniffi.discohook_core.templateJson(kind))
     }
-    private fun setJsonOk(path: String, json: String) = edit { setJson(path, json) }
-    /** Sets a blank JSON value at [path], its errors hidden until touched. */
+    /** Sets a blank JSON value at [path]. */
     fun setTemplateJson(path: String, json: String) {
-        if (setJsonOk(path, json)) markFresh(path)
+        setJson(path, json)
     }
     fun insertJson(arrayPath: String, json: String, index: Long = -1) = edit { insertJson(arrayPath, index, json) }
     fun move(arrayPath: String, from: Int, to: Int) = edit { moveItem(arrayPath, from.toUInt(), to.toUInt()) }
@@ -195,10 +199,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun relocate(from: String, toArray: String, index: Long = -1) = edit { relocate(from, toArray, index) }
     fun wrapInContainer(path: String) = edit { wrapInContainer(path) }
     fun addMessage(v2: Boolean) {
-        val before = messages.map { it.key }.toSet()
-        if (!edit { addMessage(v2) }) return
-        for (m in messages) if (m.key !in before) freshMessages[m.key] = (m.child("data") ?: EmptyObj).toString()
-        refilterIssues()
+        edit { addMessage(v2) }
     }
     fun convertToV2(i: Int) = edit { convertToComponents(i.toUInt()) }
     fun setFlag(i: Int, flag: Long, on: Boolean) = edit { setFlag(i.toUInt(), flag.toULong(), on) }
