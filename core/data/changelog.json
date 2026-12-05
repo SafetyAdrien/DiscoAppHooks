@@ -1,6 +1,21 @@
 {
   "versions": [
     {
+      "version": "beta-0.13",
+      "date": "2026-12-05",
+      "title": "Sauvegardes, modèles et historique",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Profil › Sauvegardes devient une bibliothèque en trois onglets : Sauvegardes, Modèles et Historique, avec le look de l'éditeur (cartes repliables, crayon, dupliquer, supprimer, menu ⋯)." },
+        { "kind": "feature", "text": "Sauvegardes et modèles se personnalisent : nom, description, icône (24 au choix), couleur (palette Discord ou couleur perso), étiquettes, épinglé en haut. À la création, tu choisis les messages à garder." },
+        { "kind": "feature", "text": "Modèles : « Utiliser » ajoute leurs messages à l'éditeur, « Remplacer » le remplace. Cinq modèles intégrés (Annonce, Règlement, Bienvenue, Sondage, Carte Components V2), à dupliquer pour les modifier ; ils peuvent être masqués." },
+        { "kind": "feature", "text": "Recherche, filtre par étiquette, tri (modifiés récemment, nom, création, les plus utilisés, nombre de messages), aperçu des messages, sélection multiple (épingler, exporter, supprimer), import et export en fichier JSON." },
+        { "kind": "feature", "text": "Historique : une copie de l'éditeur est gardée pendant que tu écris, avant qu'il soit remplacé (import, sauvegarde, réinitialisation…) et après un envoi. Restaure, ajoute, renomme, épingle, transforme en sauvegarde ou en modèle, exporte ou supprime chaque version, rangées par jour." },
+        { "kind": "feature", "text": "Éditeur › ⋯ › « Historique » ouvre la page de l'historique, avec ses filtres (épinglés, envoyés, remplacés, points, auto) et ses réglages : fréquence des copies, nombre gardé, durée, copies avant remplacement et après envoi. Les versions épinglées ne sont jamais supprimées." },
+        { "kind": "feature", "text": "« Créer un point de restauration » garde l'éditeur tel qu'il est, avec un nom si tu veux." }
+      ]
+    },
+    {
       "version": "beta-0.12",
       "date": "2026-12-05",
       "title": "Partager, renommer, Wumpus",

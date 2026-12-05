@@ -21,6 +21,9 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.content.FileProvider
 import uniffi.discohook_core.BackupInfo
+import uniffi.discohook_core.BackupMeta
+import uniffi.discohook_core.HistoryEntry
+import uniffi.discohook_core.SaveKind
 import uniffi.discohook_core.BotUser
 import uniffi.discohook_core.GuildData
 import uniffi.discohook_core.UpdateInfo
@@ -382,6 +385,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     onSuccess = { o -> update(idx) { it.copy(status = SendStatus.OK, link = o.link, edited = o.edited, note = o.note) } },
                     onFailure = { e -> update(idx) { it.copy(status = SendStatus.ERROR, detail = e.message ?: e.toString()) } },
                 )
+            }
+            // history: what was sent, and where
+            val sentTo = sendRows.filter { it.status == SendStatus.OK }.map { it.targetName }.distinct()
+            if (sentTo.isNotEmpty()) {
+                withContext(Dispatchers.IO) { engine.recordSent("Envoyé à " + sentTo.joinToString(", ")) }
+                refreshHistory()
             }
             sending = false
         }
@@ -866,30 +875,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
-    // ── backups ─────────────────────────────────────────────────────────
+    // ── backups & templates ─────────────────────────────────────────────
+
+    /** Templates shipped with the app (read-only). */
+    val builtinTemplates: List<BackupInfo> by lazy { engine.builtinTemplates() }
+    var history by mutableStateOf(listOf<HistoryEntry>()); private set
 
     fun refreshBackups() {
         backups = engine.listBackups()
     }
 
-    fun saveBackup(name: String, overwrite: String? = null) {
-        try {
-            val b = engine.saveBackup(name, overwrite)
-            toast("Sauvegardé : ${b.name}")
-        } catch (e: CoreException) {
-            toast(e.message ?: "Erreur")
-        }
+    /** Runs a library call: errors become a toast, the lists refresh. */
+    private fun <T> lib(done: String? = null, block: Engine.() -> T): T? = try {
+        engine.block().also { if (done != null) toast(done) }
+    } catch (e: CoreException) {
+        toast(e.message ?: "Erreur"); null
+    } finally {
+        refreshBackups(); refreshHistory()
+    }
+
+    /** The editor (or only the messages at [messageIndexes]) saved with [meta]. */
+    fun createBackup(meta: BackupMeta, messageIndexes: List<Int> = emptyList()) =
+        lib(if (meta.kind == SaveKind.TEMPLATE) "Modèle créé" else "Sauvegardé") { createBackup(meta, messageIndexes.map { it.toUInt() }) }
+    fun overwriteBackup(id: String) = lib("Remplacé par l'éditeur") { overwriteBackup(id) }
+    fun updateBackup(id: String, meta: BackupMeta) = lib { updateBackup(id, meta) }
+    fun duplicateBackup(id: String) = lib("Copie créée") { duplicateBackup(id) }
+    fun deleteBackups(ids: Collection<String>) = lib(if (ids.size > 1) "${ids.size} éléments supprimés" else "Supprimé") {
+        ids.forEach { deleteBackup(it) }
+    }
+    /** Replaces the editor (undoable; the editor goes to the history first). */
+    fun loadBackup(id: String) = edit { loadBackup(id) }.also { refreshBackups(); refreshHistory() }
+    /** Adds its messages after the editor's. */
+    fun appendBackup(id: String) = edit { appendBackup(id) }.also { refreshBackups() }
+    fun backupDoc(id: String): JsonObject? = runCatching { Lenient.parseToJsonElement(engine.backupJson(id)).jsonObject }.getOrNull()
+    fun exportBackup(id: String): String? = runCatching { engine.exportBackup(id) }.getOrNull()
+    fun exportBackups(ids: Collection<String>): String? = lib { exportBackups(ids.toList()) }
+    /** Error message, or null once imported. */
+    fun importBackups(text: String, kind: SaveKind, name: String): String? = try {
+        val n = engine.importBackups(text, kind, name)
+        toast(if (n > 1u) "$n éléments importés" else "Importé")
+        null
+    } catch (e: CoreException) {
+        e.message ?: "Erreur"
+    } finally {
         refreshBackups()
     }
 
-    fun loadBackup(id: String) = edit { loadBackup(id) }
-    fun renameBackup(id: String, name: String) {
-        runCatching { engine.renameBackup(id, name) }; refreshBackups()
+    // ── history ─────────────────────────────────────────────────────────
+
+    fun refreshHistory() {
+        history = engine.history()
     }
-    fun deleteBackup(id: String) {
-        runCatching { engine.deleteBackup(id) }; refreshBackups()
-    }
-    fun exportBackup(id: String): String? = runCatching { engine.exportBackup(id) }.getOrNull()
+    fun historyNow(label: String) = lib("Point de restauration créé") { historyNow(label) }
+    fun restoreHistory(id: String) = edit { restoreHistory(id) }.also { refreshHistory() }
+    fun appendHistory(id: String) = edit { appendHistory(id) }
+    fun historyDoc(id: String): JsonObject? = runCatching { Lenient.parseToJsonElement(engine.historyJson(id)).jsonObject }.getOrNull()
+    fun exportHistory(id: String): String? = runCatching { engine.exportHistory(id) }.getOrNull()
+    fun updateHistory(id: String, label: String, pinned: Boolean) = lib { updateHistory(id, label, pinned) }
+    fun deleteHistory(ids: Collection<String>) = lib(if (ids.size > 1) "${ids.size} versions supprimées" else "Version supprimée") { deleteHistory(ids.toList()) }
+    fun clearHistory(keepPinned: Boolean) = lib("Historique effacé") { clearHistory(keepPinned) }
+    fun historyToBackup(id: String, meta: BackupMeta) =
+        lib(if (meta.kind == SaveKind.TEMPLATE) "Modèle créé" else "Sauvegardé") { historyToBackup(id, meta) }
 
     // ── settings & themes ───────────────────────────────────────────────
 

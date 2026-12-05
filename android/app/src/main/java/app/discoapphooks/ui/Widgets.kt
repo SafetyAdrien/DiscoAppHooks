@@ -367,7 +367,7 @@ fun ItemActions(
 
 /** Small icon button of a box header. */
 @Composable
-private fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, enabled: Boolean = true) {
+fun HeaderAction(icon: ImageVector, description: String, onClick: () -> Unit, enabled: Boolean = true) {
     val tint = Dc.c.interactive
     Box(
         Modifier.size(32.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
@@ -396,6 +396,8 @@ fun DBox(
     /** Drag & drop: modifier carrying the drag gesture (long press on the header). */
     dragHandle: Modifier? = null,
     dragging: Boolean = false,
+    /** Before the title (an icon, a checkbox…). */
+    leading: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -462,6 +464,10 @@ fun DBox(
                 modifier = Modifier.padding(horizontal = 4.dp).size(22.dp).rotate(rotation),
             )
             Spacer(Modifier.width(4.dp))
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(10.dp))
+            }
             BoxWithConstraints(Modifier.weight(1f)) {
             // the badge (V2, MODIF…) keeps its room: the title ellipsizes first
             val badgeRoom = if (badge != null) (6 + 10 + badge.length * 7).dp else 0.dp
@@ -1115,10 +1121,11 @@ fun <T> Segmented(
                     .clip(shape)
                     .background(if (sel) active else dc.btnSecondary)
                     .clickable { onSelect(value) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    // a grid cell is narrow: less side padding, always one line
+                    .padding(horizontal = if (columns != null) 4.dp else 14.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, color = if (sel) Color.White else dc.header, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(label, color = if (sel) Color.White else dc.header, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
     }

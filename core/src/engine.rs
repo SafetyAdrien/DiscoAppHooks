@@ -10,10 +10,12 @@ use crate::editor::Editor;
 use crate::error::{CoreError, Result};
 use crate::markdown::{self, Features};
 use crate::share;
-use crate::storage::{BackupInfo, Settings, Storage, StoredTarget};
+use crate::history::{History, HistoryEntry, HistoryReason, Retention};
+use crate::library;
+use crate::storage::{BackupInfo, BackupMeta, SaveKind, Settings, Storage, StoredTarget};
 use crate::theme::{self, ThemePalette};
 use crate::util::{
-    assign_keys, button_style as bs, component_type as ct, get_arr, get_str, get_u64, random_key, strip_private,
+    assign_keys, button_style as bs, component_type as ct, get_arr, get_str, get_u64, now_ms, random_key, strip_private,
     MESSAGE_FLAG_IS_COMPONENTS_V2,
 };
 use crate::bot::{self, BotUser, GuildData};
@@ -89,6 +91,8 @@ struct Inner {
     editor: Editor,
     settings: Settings,
     dirty: bool,
+    /// Last automatic history copy (one every few minutes while editing).
+    last_auto_ms: i64,
 }
 
 #[derive(uniffi::Object)]
@@ -102,6 +106,26 @@ pub struct Engine {
     gateway: Mutex<Option<Arc<crate::gateway::Shared>>>,
     /// Modal submissions received by earlier connections
     past_submissions: Mutex<Vec<crate::gateway::ModalSubmission>>,
+    history: History,
+}
+
+fn retention(s: &Settings) -> Retention {
+    Retention { max_entries: s.history_max_entries.clamp(10, 1000), max_days: s.history_max_days }
+}
+
+/// Adds the messages of `doc` after the editor's (fresh editor keys: the
+/// same template can be added twice).
+fn append_doc(i: &mut Inner, mut doc: Value) -> Result<()> {
+    assign_keys(&mut doc, true);
+    i.editor.transform(|cur| {
+        let incoming = get_arr(&doc, "messages").to_vec();
+        let msgs = cur["messages"].as_array_mut().ok_or_else(|| CoreError::Invalid("Document corrompu".into()))?;
+        if msgs.len() + incoming.len() > validate::limits::MESSAGES {
+            return Err(CoreError::Invalid(format!("Maximum {} messages", validate::limits::MESSAGES)));
+        }
+        msgs.extend(incoming);
+        Ok(())
+    })
 }
 
 fn presence_config(st: &Settings) -> crate::gateway::PresenceConfig {
@@ -241,6 +265,14 @@ fn drop_example_profile(doc: &mut Value) {
             data.remove("username");
             data.remove("avatar_url");
         }
+        // the same profile in Discohook's older `author` form (it would come back on the next import)
+        let author = data.get("author");
+        if author.and_then(|a| a.get("name")).and_then(Value::as_str) == Some(NAME)
+            && author.and_then(|a| a.get("icon_url")).and_then(Value::as_str) == Some(AVATAR)
+            && !data.contains_key("username")
+        {
+            data.remove("author");
+        }
     }
 }
 
@@ -377,6 +409,38 @@ impl Engine {
     fn save_targets(&self, t: &[StoredTarget]) -> Result<()> {
         self.storage.save_targets(t)
     }
+
+    /// Keeps a copy of the editor before it gets replaced (if enabled).
+    fn keep_before_replace(&self, inner: &Inner, detail: &str) {
+        let s = &inner.settings;
+        if s.history_enabled && s.history_before_replace {
+            let _ = self.history.record(&inner.editor.doc, HistoryReason::BeforeReplace, detail, retention(s));
+        }
+    }
+
+    /// A backup / template of the user's, or one shipped with the app.
+    fn saved(&self, id: &str) -> Result<(BackupInfo, Value)> {
+        if id.starts_with(library::BUILTIN_PREFIX) {
+            library::builtin(id).ok_or_else(|| CoreError::Invalid("Modèle introuvable".into()))
+        } else {
+            self.storage.backup(id)
+        }
+    }
+
+    /// The editor's document, or only some of its messages.
+    fn doc_part(&self, message_indexes: &[u32]) -> Value {
+        let doc = lock(&self.inner).editor.doc.clone();
+        if message_indexes.is_empty() {
+            return doc;
+        }
+        let messages: Vec<Value> = get_arr(&doc, "messages")
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| message_indexes.contains(&(*n as u32)))
+            .map(|(_, m)| m.clone())
+            .collect();
+        json!({"version": "d2", "messages": messages})
+    }
 }
 
 #[uniffi::export]
@@ -395,14 +459,17 @@ impl Engine {
             })
             .unwrap_or_else(example_doc);
         let targets = storage.load_targets();
+        let history = History::new(storage.dir())?;
+        let last_auto_ms = history.latest_ms().unwrap_or(0);
         Ok(Arc::new(Engine {
-            inner: Mutex::new(Inner { editor: Editor::new(doc), settings, dirty: false }),
+            inner: Mutex::new(Inner { editor: Editor::new(doc), settings, dirty: false, last_auto_ms }),
             targets: Mutex::new(targets),
             bot_token: Mutex::new(storage.load_bot_token()),
             guilds: Mutex::new(Default::default()),
             gateway: Mutex::new(None),
             past_submissions: Mutex::new(vec![]),
             storage,
+            history,
         }))
     }
 
@@ -936,6 +1003,7 @@ impl Engine {
 
     pub fn reset(&self) -> Snapshot {
         let mut inner = lock(&self.inner);
+        self.keep_before_replace(&inner, "Avant la réinitialisation");
         let doc = blank_doc(&inner.settings);
         inner.editor.replace(doc);
         inner.dirty = true;
@@ -944,6 +1012,7 @@ impl Engine {
 
     pub fn load_example(&self) -> Snapshot {
         let mut inner = lock(&self.inner);
+        self.keep_before_replace(&inner, "Avant l'exemple");
         inner.editor.replace(example_doc());
         inner.dirty = true;
         self.snapshot_of(&inner)
@@ -955,6 +1024,7 @@ impl Engine {
     pub fn import_text(&self, text: String) -> Result<Snapshot> {
         let doc = share::import_text(&text)?;
         self.edit(|i| {
+            self.keep_before_replace(i, "Avant l'import");
             i.editor.replace(doc);
             Ok(())
         })
@@ -963,17 +1033,7 @@ impl Engine {
     /// Appends the messages of a share link / JSON to the document.
     pub fn append_text(&self, text: String) -> Result<Snapshot> {
         let doc = share::import_text(&text)?;
-        self.edit(|i| {
-            i.editor.transform(|cur| {
-                let incoming = get_arr(&doc, "messages").to_vec();
-                let msgs = cur["messages"].as_array_mut().ok_or_else(|| CoreError::Invalid("Document corrompu".into()))?;
-                if msgs.len() + incoming.len() > validate::limits::MESSAGES {
-                    return Err(CoreError::Invalid(format!("Maximum {} messages", validate::limits::MESSAGES)));
-                }
-                msgs.extend(incoming);
-                Ok(())
-            })
-        })
+        self.edit(|i| append_doc(i, doc))
     }
 
     pub fn export_json(&self, pretty: bool) -> String {
@@ -998,6 +1058,7 @@ impl Engine {
         let id = share::short_link_id(&link).ok_or_else(|| CoreError::Invalid("Ce n'est pas un lien court Discohook".into()))?;
         let doc = share::fetch_short_link(&id)?;
         self.edit(|i| {
+            self.keep_before_replace(i, "Avant l'import d'un lien");
             i.editor.replace(doc);
             Ok(())
         })
@@ -1009,6 +1070,15 @@ impl Engine {
         if inner.dirty {
             self.storage.save_draft(&inner.editor.doc)?;
             inner.dirty = false;
+            // history: a copy every few minutes while editing
+            let now = now_ms();
+            let every = inner.settings.history_interval_min.max(1) as i64 * 60_000;
+            if inner.settings.history_enabled && now - inner.last_auto_ms >= every {
+                let keep = retention(&inner.settings);
+                if let Ok(Some(_)) = self.history.record(&inner.editor.doc, HistoryReason::Auto, "", keep) {
+                    inner.last_auto_ms = now;
+                }
+            }
         }
         Ok(())
     }
@@ -1253,34 +1323,171 @@ impl Engine {
 
     // ── backups ──────────────────────────────────────────────────────────
 
+    /// The user's backups and templates (newest first).
     pub fn list_backups(&self) -> Vec<BackupInfo> {
         self.storage.list_backups()
     }
 
-    pub fn save_backup(&self, name: String, overwrite_id: Option<String>) -> Result<BackupInfo> {
-        let doc = lock(&self.inner).editor.doc.clone();
-        self.storage.save_backup(&name, &doc, overwrite_id.as_deref())
+    /// Templates shipped with the app (read-only).
+    pub fn builtin_templates(&self) -> Vec<BackupInfo> {
+        library::builtin_templates().into_iter().map(|(b, _)| b).collect()
     }
 
+    /// Saves the editor, or only the messages at `message_indexes` (empty = all).
+    pub fn create_backup(&self, meta: BackupMeta, message_indexes: Vec<u32>) -> Result<BackupInfo> {
+        let doc = self.doc_part(&message_indexes);
+        if get_arr(&doc, "messages").is_empty() {
+            return Err(CoreError::Invalid("Choisis au moins un message".into()));
+        }
+        self.storage.create_backup(&meta, &doc)
+    }
+
+    /// Replaces its content with the editor's, keeping its name, icon, tags…
+    pub fn overwrite_backup(&self, id: String) -> Result<BackupInfo> {
+        let doc = lock(&self.inner).editor.doc.clone();
+        self.storage.overwrite_backup(&id, &doc)
+    }
+
+    pub fn update_backup(&self, id: String, meta: BackupMeta) -> Result<BackupInfo> {
+        self.storage.update_backup_meta(&id, &meta)
+    }
+
+    /// A copy ("… (copie)"); a template shipped with the app becomes the user's.
+    pub fn duplicate_backup(&self, id: String) -> Result<BackupInfo> {
+        let (info, doc) = self.saved(&id)?;
+        let mut meta = BackupMeta::of(&info);
+        if !info.builtin {
+            meta.name = format!("{} (copie)", info.name);
+            meta.pinned = false;
+        }
+        self.storage.create_backup(&meta, &doc)
+    }
+
+    /// Replaces the editor with it (undoable; the editor is kept in the history).
     pub fn load_backup(&self, id: String) -> Result<Snapshot> {
-        let doc = share::normalize(self.storage.load_backup(&id)?)?;
-        self.edit(|i| {
+        let (info, doc) = self.saved(&id)?;
+        let doc = share::normalize(doc)?;
+        let snap = self.edit(|i| {
+            self.keep_before_replace(i, &format!("Avant « {} »", info.name));
             i.editor.replace(doc);
             Ok(())
-        })
+        })?;
+        let _ = self.storage.mark_backup_used(&id);
+        Ok(snap)
     }
 
-    pub fn rename_backup(&self, id: String, name: String) -> Result<()> {
-        self.storage.rename_backup(&id, &name)
+    /// Adds its messages after the editor's.
+    pub fn append_backup(&self, id: String) -> Result<Snapshot> {
+        let (_, doc) = self.saved(&id)?;
+        let doc = share::normalize(doc)?;
+        let snap = self.edit(|i| append_doc(i, doc))?;
+        let _ = self.storage.mark_backup_used(&id);
+        Ok(snap)
+    }
+
+    /// Its document, to preview it.
+    pub fn backup_json(&self, id: String) -> Result<String> {
+        Ok(share::normalize(self.saved(&id)?.1)?.to_string())
     }
 
     pub fn delete_backup(&self, id: String) -> Result<()> {
         self.storage.delete_backup(&id)
     }
 
+    /// One backup as Discohook JSON (opens in Discohook too).
     pub fn export_backup(&self, id: String) -> Result<String> {
-        let doc = self.storage.load_backup(&id)?;
+        let doc = self.saved(&id)?.1;
         Ok(serde_json::to_string_pretty(&share::export_doc(&doc, false))?)
+    }
+
+    /// Several backups / templates in one file, with their names, icons, tags…
+    pub fn export_backups(&self, ids: Vec<String>) -> Result<String> {
+        let items: Vec<(BackupInfo, Value)> = ids.iter().filter_map(|id| self.saved(id).ok()).collect();
+        if items.is_empty() {
+            return Err(CoreError::Invalid("Rien à exporter".into()));
+        }
+        Ok(serde_json::to_string_pretty(&library::bundle(&items))?)
+    }
+
+    /// A file from "Exporter" (several at once), or one message / link /
+    /// JSON saved as `name`. Returns how many were added.
+    pub fn import_backups(&self, text: String, kind: SaveKind, name: String) -> Result<u32> {
+        let items = library::unbundle(&text, kind, &name)?;
+        let mut n = 0;
+        for (meta, doc) in items {
+            self.storage.create_backup(&meta, &doc)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    // ── history ─────────────────────────────────────────────────────────
+
+    /// Newest first.
+    pub fn history(&self) -> Vec<HistoryEntry> {
+        self.history.list()
+    }
+
+    /// "Créer un point maintenant", named `label` ("" = no name).
+    pub fn history_now(&self, label: String) -> Result<HistoryEntry> {
+        let inner = lock(&self.inner);
+        let e = self
+            .history
+            .record(&inner.editor.doc, HistoryReason::Manual, "", retention(&inner.settings))?
+            .ok_or_else(|| CoreError::Invalid("L'éditeur est vide : rien à garder".into()))?;
+        drop(inner);
+        if label.trim().is_empty() { Ok(e) } else { self.history.update(&e.id, &label, e.pinned) }
+    }
+
+    /// After sending: keeps what was sent (if enabled).
+    pub fn record_sent(&self, detail: String) {
+        let inner = lock(&self.inner);
+        if inner.settings.history_enabled && inner.settings.history_on_send {
+            let _ = self.history.record(&inner.editor.doc, HistoryReason::Sent, &detail, retention(&inner.settings));
+        }
+    }
+
+    /// Puts that version back in the editor (undoable; the current one is kept).
+    pub fn restore_history(&self, id: String) -> Result<Snapshot> {
+        let doc = share::normalize(self.history.load(&id)?)?;
+        self.edit(|i| {
+            self.keep_before_replace(i, "Avant la restauration");
+            i.editor.replace(doc);
+            Ok(())
+        })
+    }
+
+    /// Adds that version's messages after the editor's.
+    pub fn append_history(&self, id: String) -> Result<Snapshot> {
+        let doc = share::normalize(self.history.load(&id)?)?;
+        self.edit(|i| append_doc(i, doc))
+    }
+
+    pub fn history_json(&self, id: String) -> Result<String> {
+        Ok(share::normalize(self.history.load(&id)?)?.to_string())
+    }
+
+    pub fn export_history(&self, id: String) -> Result<String> {
+        let doc = self.history.load(&id)?;
+        Ok(serde_json::to_string_pretty(&share::export_doc(&doc, false))?)
+    }
+
+    pub fn update_history(&self, id: String, label: String, pinned: bool) -> Result<HistoryEntry> {
+        self.history.update(&id, &label, pinned)
+    }
+
+    pub fn delete_history(&self, ids: Vec<String>) -> Result<u32> {
+        self.history.delete(&ids)
+    }
+
+    pub fn clear_history(&self, keep_pinned: bool) -> Result<u32> {
+        self.history.clear(keep_pinned)
+    }
+
+    /// Turns a version into a backup or a template.
+    pub fn history_to_backup(&self, id: String, meta: BackupMeta) -> Result<BackupInfo> {
+        let doc = self.history.load(&id)?;
+        self.storage.create_backup(&meta, &doc)
     }
 
     // ── settings & themes ────────────────────────────────────────────────
@@ -1294,7 +1501,10 @@ impl Engine {
         s.font_scale = s.font_scale.clamp(0.8, 1.4);
         s.saturation = s.saturation.clamp(0.0, 1.0);
         s.custom_themes.iter_mut().for_each(|t| t.builtin = false);
+        s.history_interval_min = s.history_interval_min.clamp(1, 240);
+        s.history_max_entries = s.history_max_entries.clamp(10, 1000);
         self.storage.save_settings(&s)?;
+        let _ = self.history.prune(retention(&s));
         lock(&self.inner).settings = s.clone();
         Ok(s)
     }
@@ -1531,7 +1741,7 @@ mod tests {
         assert!(doc["messages"][0]["data"].get("flags").is_none());
         e.flush().unwrap();
 
-        let b = e.save_backup("Mon message".into(), None).unwrap();
+        let b = e.create_backup(meta("Mon message", SaveKind::Backup), vec![]).unwrap();
         e.reset();
         let s = e.load_backup(b.id.clone()).unwrap();
         assert!(s.doc_json.contains("Bonjour"));
@@ -1556,17 +1766,65 @@ mod tests {
         assert_eq!(out["jumbo"], true);
     }
 
+    fn meta(name: &str, kind: SaveKind) -> BackupMeta {
+        BackupMeta { name: name.into(), description: String::new(), icon: String::new(), color: None, pinned: false, tags: vec![], kind }
+    }
+
+    #[test]
+    fn library_and_history_flows() {
+        let e = engine();
+        // the example is in the editor: a manual point keeps it
+        let p = e.history_now("Départ".into()).unwrap();
+        assert_eq!((p.label.as_str(), p.reason, p.message_count), ("Départ", HistoryReason::Manual, 2));
+
+        // a backup of message 2 only, then a template shipped with the app added twice
+        let b = e.create_backup(meta("Carte", SaveKind::Backup), vec![1]).unwrap();
+        assert_eq!(b.message_count, 1);
+        assert!(e.create_backup(meta("Rien", SaveKind::Backup), vec![9]).is_err());
+        e.append_backup("builtin-rules".into()).unwrap();
+        e.append_backup("builtin-rules".into()).unwrap();
+        let doc = lock(&e.inner).editor.doc.clone();
+        let ids: std::collections::HashSet<_> = get_arr(&doc, "messages").iter().map(|m| m["_id"].to_string()).collect();
+        assert_eq!(ids.len(), 4, "added messages get their own keys");
+
+        // loading the backup keeps the editor in the history first
+        e.load_backup(b.id.clone()).unwrap();
+        assert_eq!(get_arr(&lock(&e.inner).editor.doc, "messages").len(), 1);
+        let h = e.history();
+        assert_eq!(h[0].reason, HistoryReason::BeforeReplace);
+        assert_eq!(h[0].detail, "Avant « Carte »");
+        assert_eq!(h[0].message_count, 4);
+        assert_eq!(e.list_backups()[0].use_count, 1);
+
+        // and restoring it brings the 4 messages back
+        e.restore_history(h[0].id.clone()).unwrap();
+        assert_eq!(get_arr(&lock(&e.inner).editor.doc, "messages").len(), 4);
+
+        // a template of the app becomes the user's when duplicated; export / import
+        let t = e.duplicate_backup("builtin-poll".into()).unwrap();
+        assert!(!t.builtin && t.kind == SaveKind::Template && t.name == "Sondage");
+        let file = e.export_backups(vec![b.id.clone(), t.id.clone()]).unwrap();
+        assert_eq!(e.import_backups(file, SaveKind::Backup, String::new()).unwrap(), 2);
+        assert_eq!(e.list_backups().len(), 4);
+
+        // sending marks the newest copy as sent
+        e.record_sent("Envoyé à Test".into());
+        assert_eq!(e.history()[0].reason, HistoryReason::Sent);
+        assert!(e.clear_history(false).unwrap() >= 3);
+    }
+
     #[test]
     fn example_profile_dropped_only_as_a_pair() {
         let avatar = "https://cdn.discordapp.com/embed/avatars/0.png";
         let mut doc = json!({"messages": [
-            {"data": {"username": "DiscoAppHooks", "avatar_url": avatar}},
+            {"data": {"username": "DiscoAppHooks", "avatar_url": avatar, "author": {"name": "DiscoAppHooks", "icon_url": avatar}}},
             {"data": {"username": "DiscoAppHooks", "avatar_url": "https://x/a.png"}},
             {"data": {"username": "Moi", "avatar_url": avatar}},
         ]});
         drop_example_profile(&mut doc);
         assert!(doc["messages"][0]["data"].get("username").is_none());
         assert!(doc["messages"][0]["data"].get("avatar_url").is_none());
+        assert!(doc["messages"][0]["data"].get("author").is_none());
         assert_eq!(doc["messages"][1]["data"]["username"], "DiscoAppHooks");
         assert_eq!(doc["messages"][2]["data"]["avatar_url"], avatar);
         assert!(example_doc()["messages"][0]["data"].get("username").is_none());

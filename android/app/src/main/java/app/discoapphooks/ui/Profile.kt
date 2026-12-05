@@ -287,7 +287,7 @@ private fun AccountProfileView(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 when (tab) {
                     0 -> AccountMainTab(vm)
-                    1 -> BackupsContent(vm, onBackupLoaded)
+                    1 -> LibraryContent(vm, onBackupLoaded)
                     else -> AccountServersTab(vm)
                 }
             }

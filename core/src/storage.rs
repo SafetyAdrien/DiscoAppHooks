@@ -4,7 +4,8 @@
 //! <data_dir>/draft.json        current document (autosave)
 //! <data_dir>/settings.json     Settings
 //! <data_dir>/targets.json      saved webhooks (incl. tokens: private storage only)
-//! <data_dir>/backups/<id>.json named backups
+//! <data_dir>/backups/<id>.json backups and templates (see [`SaveKind`])
+//! <data_dir>/history/…         see [`crate::history`]
 //! ```
 
 use crate::error::{CoreError, Result};
@@ -69,6 +70,22 @@ pub struct Settings {
     pub account_client_id: Option<String>,
     /// Personal note on the profile page (only visible here)
     pub bot_note: Option<String>,
+    /// History: copies of the editor kept on the device.
+    pub history_enabled: bool,
+    /// A copy at most every N minutes while editing.
+    pub history_interval_min: u32,
+    /// Unpinned copies kept (the oldest go first).
+    pub history_max_entries: u32,
+    /// Copies older than this are removed (0 = never).
+    pub history_max_days: u32,
+    /// Keep a copy before the editor gets replaced (import, backup, reset…).
+    pub history_before_replace: bool,
+    /// Keep a copy of what was sent.
+    pub history_on_send: bool,
+    /// Backups / templates list order: "recent", "name", "created", "used", "size".
+    pub saves_sort: String,
+    /// Show the templates shipped with the app.
+    pub show_builtin_templates: bool,
 }
 
 impl Default for Settings {
@@ -101,6 +118,14 @@ impl Default for Settings {
             bot_activity_type: 4,
             account_client_id: None,
             bot_note: None,
+            history_enabled: true,
+            history_interval_min: 5,
+            history_max_entries: 100,
+            history_max_days: 30,
+            history_before_replace: true,
+            history_on_send: true,
+            saves_sort: "recent".into(),
+            show_builtin_templates: true,
         }
     }
 }
@@ -124,7 +149,16 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, uniffi::Record, Serialize, Deserialize)]
+/// A saved document is a backup (a moment of the editor, to load back) or a
+/// template (a starting point, usually added to the editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum, Serialize, Deserialize)]
+pub enum SaveKind {
+    #[default]
+    Backup,
+    Template,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record, Serialize, Deserialize)]
 pub struct BackupInfo {
     pub id: String,
     pub name: String,
@@ -133,20 +167,86 @@ pub struct BackupInfo {
     pub message_count: u32,
     /// First bit of text, for the list UI.
     pub preview: String,
+    #[serde(default)]
+    pub kind: SaveKind,
+    #[serde(default)]
+    pub description: String,
+    /// Icon chosen in the app ("" = the kind's default).
+    #[serde(default)]
+    pub icon: String,
+    /// Accent colour (RGB): the card's side strip, like an embed.
+    #[serde(default)]
+    pub color: Option<u32>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub last_used_ms: Option<i64>,
+    #[serde(default)]
+    pub use_count: u32,
+    /// Shipped with the app: read-only (duplicate it to change it).
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+/// What the user edits about a backup / template (its content aside).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BackupMeta {
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub color: Option<u32>,
+    pub pinned: bool,
+    pub tags: Vec<String>,
+    pub kind: SaveKind,
+}
+
+impl BackupMeta {
+    pub fn of(b: &BackupInfo) -> Self {
+        BackupMeta {
+            name: b.name.clone(),
+            description: b.description.clone(),
+            icon: b.icon.clone(),
+            color: b.color,
+            pinned: b.pinned,
+            tags: b.tags.clone(),
+            kind: b.kind,
+        }
+    }
+
+    fn apply(&self, b: &mut BackupInfo) {
+        let name = self.name.trim();
+        b.name = if name.is_empty() { "Sans titre".into() } else { name.chars().take(80).collect() };
+        b.description = self.description.trim().chars().take(300).collect();
+        b.icon = self.icon.trim().chars().take(32).collect();
+        b.color = self.color.map(|c| c & 0xFF_FFFF);
+        b.pinned = self.pinned;
+        b.kind = self.kind;
+        // trimmed, without duplicates (case aside), 10 at most
+        let mut tags: Vec<String> = vec![];
+        for t in &self.tags {
+            let t: String = t.trim().trim_start_matches('#').chars().take(24).collect();
+            if !t.is_empty() && !tags.iter().any(|x| x.to_lowercase() == t.to_lowercase()) && tags.len() < 10 {
+                tags.push(t);
+            }
+        }
+        b.tags = tags;
+    }
 }
 
 #[derive(Serialize, Deserialize)]
-struct BackupFile {
+pub(crate) struct BackupFile {
     #[serde(flatten)]
-    info: BackupInfo,
-    data: Value,
+    pub info: BackupInfo,
+    pub data: Value,
 }
 
 pub struct Storage {
     dir: PathBuf,
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension(format!("tmp-{}", random_key(6)));
     fs::write(&tmp, bytes)?;
     fs::rename(&tmp, path).map_err(|e| {
@@ -155,7 +255,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -284,40 +384,78 @@ impl Storage {
         out
     }
 
-    pub fn save_backup(&self, name: &str, doc: &Value, overwrite_id: Option<&str>) -> Result<BackupInfo> {
+    fn read_backup(&self, id: &str) -> Result<BackupFile> {
+        read_json::<BackupFile>(&self.backup_path(id)?).ok_or_else(|| CoreError::Io("Sauvegarde introuvable".into()))
+    }
+
+    fn write_backup(&self, b: &BackupFile) -> Result<()> {
+        write_atomic(&self.backup_path(&b.info.id)?, &serde_json::to_vec(b)?)
+    }
+
+    pub fn create_backup(&self, meta: &BackupMeta, doc: &Value) -> Result<BackupInfo> {
         let now = now_ms();
-        let existing = match overwrite_id {
-            Some(id) => read_json::<BackupFile>(&self.backup_path(id)?),
-            None => None,
-        };
-        let info = BackupInfo {
-            id: existing.as_ref().map(|b| b.info.id.clone()).unwrap_or_else(|| random_key(12)),
-            name: if name.trim().is_empty() { "Sans titre".into() } else { name.trim().into() },
-            created_ms: existing.as_ref().map(|b| b.info.created_ms).unwrap_or(now),
+        let mut info = BackupInfo {
+            id: random_key(12),
+            name: String::new(),
+            created_ms: now,
             updated_ms: now,
             message_count: get_arr(doc, "messages").len() as u32,
             preview: preview_text(doc),
+            kind: SaveKind::Backup,
+            description: String::new(),
+            icon: String::new(),
+            color: None,
+            pinned: false,
+            tags: vec![],
+            last_used_ms: None,
+            use_count: 0,
+            builtin: false,
         };
-        let file = BackupFile { info: info.clone(), data: doc.clone() };
-        write_atomic(&self.backup_path(&info.id)?, &serde_json::to_vec(&file)?)?;
+        meta.apply(&mut info);
+        self.write_backup(&BackupFile { info: info.clone(), data: doc.clone() })?;
         Ok(info)
     }
 
-    pub fn load_backup(&self, id: &str) -> Result<Value> {
-        read_json::<BackupFile>(&self.backup_path(id)?)
-            .map(|b| b.data)
-            .ok_or_else(|| CoreError::Io("Sauvegarde introuvable".into()))
+    /// New content, same name, icon, tags…
+    pub fn overwrite_backup(&self, id: &str, doc: &Value) -> Result<BackupInfo> {
+        let mut b = self.read_backup(id)?;
+        b.info.updated_ms = now_ms();
+        b.info.message_count = get_arr(doc, "messages").len() as u32;
+        b.info.preview = preview_text(doc);
+        b.data = doc.clone();
+        self.write_backup(&b)?;
+        Ok(b.info)
     }
 
-    pub fn rename_backup(&self, id: &str, name: &str) -> Result<()> {
-        let path = self.backup_path(id)?;
-        let mut b: BackupFile = read_json(&path).ok_or_else(|| CoreError::Io("Sauvegarde introuvable".into()))?;
-        b.info.name = name.trim().into();
-        write_atomic(&path, &serde_json::to_vec(&b)?)
+    pub fn update_backup_meta(&self, id: &str, meta: &BackupMeta) -> Result<BackupInfo> {
+        let mut b = self.read_backup(id)?;
+        meta.apply(&mut b.info);
+        self.write_backup(&b)?;
+        Ok(b.info)
+    }
+
+    /// Loaded or added to the editor: for "Dernière utilisation" / "Plus utilisés".
+    pub fn mark_backup_used(&self, id: &str) -> Result<()> {
+        let mut b = self.read_backup(id)?;
+        b.info.last_used_ms = Some(now_ms());
+        b.info.use_count += 1;
+        self.write_backup(&b)
+    }
+
+    pub fn load_backup(&self, id: &str) -> Result<Value> {
+        self.read_backup(id).map(|b| b.data)
+    }
+
+    pub fn backup(&self, id: &str) -> Result<(BackupInfo, Value)> {
+        self.read_backup(id).map(|b| (b.info, b.data))
     }
 
     pub fn delete_backup(&self, id: &str) -> Result<()> {
         fs::remove_file(self.backup_path(id)?).map_err(Into::into)
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 }
 
@@ -331,13 +469,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dah-store-{}", random_key(6)));
         let s = Storage::new(&dir).unwrap();
         let doc = json!({"messages":[{"data":{"content":"Hello\nworld"}}]});
-        let b = s.save_backup("  Test ", &doc, None).unwrap();
+        let meta = BackupMeta {
+            name: "  Test ".into(),
+            description: String::new(),
+            icon: "campaign".into(),
+            color: Some(0xFF5865F2),
+            pinned: false,
+            tags: vec![" #Annonce".into(), "annonce".into(), "".into(), "Serveur".into()],
+            kind: SaveKind::Template,
+        };
+        let b = s.create_backup(&meta, &doc).unwrap();
         assert_eq!(b.name, "Test");
         assert_eq!(b.preview, "Hello world");
-        let b2 = s.save_backup("Renamed", &doc, Some(&b.id)).unwrap();
-        assert_eq!(b.id, b2.id);
+        assert_eq!(b.color, Some(0x5865F2));
+        assert_eq!(b.tags, vec!["Annonce", "Serveur"]);
+        assert_eq!(b.kind, SaveKind::Template);
+        let doc2 = json!({"messages":[{"data":{"content":"Bye"}},{"data":{}}]});
+        let b2 = s.overwrite_backup(&b.id, &doc2).unwrap();
+        assert_eq!((b2.id.as_str(), b2.name.as_str(), b2.message_count), (b.id.as_str(), "Test", 2));
+        let b3 = s.update_backup_meta(&b.id, &BackupMeta { name: "".into(), pinned: true, ..meta }).unwrap();
+        assert_eq!((b3.name.as_str(), b3.pinned), ("Sans titre", true));
+        s.mark_backup_used(&b.id).unwrap();
+        assert_eq!(s.list_backups()[0].use_count, 1);
         assert_eq!(s.list_backups().len(), 1);
-        assert_eq!(s.load_backup(&b.id).unwrap(), doc);
+        assert_eq!(s.load_backup(&b.id).unwrap(), doc2);
         assert!(s.load_backup("../etc").is_err());
         s.delete_backup(&b.id).unwrap();
         assert!(s.list_backups().is_empty());

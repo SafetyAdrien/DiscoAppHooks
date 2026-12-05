@@ -134,6 +134,8 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     // Paramètres › Icône d'App
     var iconOpen by remember { mutableStateOf(false) }
     LaunchedEffect(settingsOpen) { if (!settingsOpen) { themesOpen = false; iconOpen = false } }
+    // Éditeur › ⋯ › Historique, a page of its own
+    var historyOpen by remember { mutableStateOf(false) }
     LaunchedEffect(vm.openProfile) { if (vm.openProfile) { section = Tab.YOU; settingsOpen = false; vm.openProfile = false } }
     val current = section
     // The preview opens from a floating bubble (or sits beside the editor on wide screens)
@@ -164,8 +166,9 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     val imeVisible = WindowInsets.isImeVisible
     LaunchedEffect(current) { if (current != Tab.EDITOR) focusManager.clearFocus() }
 
-    BackHandler(enabled = section != Tab.EDITOR || settingsOpen) {
+    BackHandler(enabled = section != Tab.EDITOR || settingsOpen || historyOpen) {
         when {
+            historyOpen && section == Tab.EDITOR -> historyOpen = false
             themesOpen -> themesOpen = false
             iconOpen -> iconOpen = false
             settingsOpen -> settingsOpen = false
@@ -189,7 +192,8 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
             },
             topBar = {
                 // the profile page runs edge to edge (banner at the top), like Discord
-                if (!(section == Tab.YOU && !settingsOpen)) Header(
+                if (section == Tab.EDITOR && historyOpen) Header(current, vm, onBack = { historyOpen = false }, title = "Historique", editorTools = false, onMenu = {}, onSend = {})
+                else if (!(section == Tab.YOU && !settingsOpen)) Header(
                     current, vm,
                     onBack = if (section == Tab.YOU && settingsOpen) ({
                         when {
@@ -216,7 +220,9 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                         else if (settingsOpen && iconOpen) AppIconScreen()
                         else if (settingsOpen) SettingsScreen(vm, onOpenThemes = { themesOpen = true }, onOpenIcon = { iconOpen = true }, jump = settingsJump)
                         else ProfileScreen(vm, onOpenSettings = { settingsOpen = true }, onConnectBot = goToBots, onBackupLoaded = { section = Tab.EDITOR })
-                    else -> if (wide) {
+                    else -> if (historyOpen) {
+                        HistoryScreen(vm, onRestored = { historyOpen = false })
+                    } else if (wide) {
                         Row(Modifier.fillMaxSize()) {
                             EditorPane(vm, Modifier.weight(1f), revealBots)
                             VerticalDivider(color = dc.divider)
@@ -243,7 +249,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
             FloatingTabBar(
                 current, vm.errorCount, vm.account?.avatarUrl,
                 Modifier.navigationBarsPadding().padding(bottom = 12.dp),
-            ) { section = it; settingsOpen = false }
+            ) { section = it; settingsOpen = false; historyOpen = false }
         }
         UpdateBanner(vm, onOpen = goToAbout, modifier = Modifier.align(Alignment.TopCenter))
       }
@@ -268,6 +274,9 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
             if (allOpen) "Tout replier" else "Tout déplier", if (allOpen) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
             { menu = false; setBoxesOpen(allKeys, !allOpen) },
         )
+        MenuDivider()
+        // every kept version of the editor: restore, rename, pin, delete…
+        DMenuItem("Historique", Icons.Rounded.History, { menu = false; historyOpen = true })
         MenuDivider()
         DMenuItem("Importer un lien ou du JSON", Icons.Rounded.Download, { menu = false; importing = "" })
         MenuDivider()
@@ -302,7 +311,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
 
 /** Discord mobile header: big bold title, round actions on the right. */
 @Composable
-private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onMenu: () -> Unit, onSend: () -> Unit, title: String? = null) {
+private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onMenu: () -> Unit, onSend: () -> Unit, title: String? = null, editorTools: Boolean = true) {
     val dc = Dc.c
     Column(Modifier.fillMaxWidth().background(dc.bgPrimary)) {
         Row(
@@ -323,7 +332,7 @@ private fun Header(tab: Tab, vm: AppViewModel, onBack: (() -> Unit)? = null, onM
                 )
             }
             when (tab) {
-                Tab.EDITOR -> {
+                Tab.EDITOR -> if (editorTools) {
                     IconAction(Icons.AutoMirrored.Rounded.Undo, "Annuler", { vm.undo() }, enabled = vm.snapshot.canUndo)
                     IconAction(Icons.AutoMirrored.Rounded.Redo, "Rétablir", { vm.redo() }, enabled = vm.snapshot.canRedo)
                     IconAction(Icons.Rounded.MoreHoriz, "Plus", onMenu, background = dc.bgSecondary)

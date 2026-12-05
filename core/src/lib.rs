@@ -18,6 +18,8 @@ pub mod editor;
 pub mod emoji;
 pub mod engine;
 pub mod gateway;
+pub mod history;
+pub mod library;
 pub mod error;
 pub mod markdown;
 pub mod share;
