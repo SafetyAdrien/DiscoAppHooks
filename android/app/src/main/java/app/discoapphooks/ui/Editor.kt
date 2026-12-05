@@ -127,6 +127,7 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier, revealConnection
             }
         }
     }
+    CompositionLocalProvider(LocalDoc provides vm.doc) {
     Box(modifier.fillMaxSize()) {
     LazyColumn(
         Modifier.fillMaxSize().background(dc.bgPrimary),
@@ -157,6 +158,7 @@ fun EditorPane(vm: AppViewModel, modifier: Modifier = Modifier, revealConnection
         item(key = "credits") { AppFooter(vm, full = false) }
     }
     if (issueCount > 0) IssuesPopup(vm, ::goTo)
+    }
     }
 }
 
@@ -672,6 +674,7 @@ fun MessageEditor(vm: AppViewModel, index: Int, m: JsonObject, count: Int, handl
                 // Pencil: names the message, to find it among many
                 onEdit = { dialogs(EditorDialog.RenameMessage(index)) },
                 editLabel = "Renommer le message",
+                foldPath = base,
             ) { dismiss ->
                 DMenuItem("Éditer le JSON", Icons.Rounded.DataObject, { dismiss(); dialogs(EditorDialog.Json(index)) })
                 DMenuItem("Charger un message envoyé", Icons.Rounded.CloudDownload, { dismiss(); dialogs(EditorDialog.Restore(index)) })

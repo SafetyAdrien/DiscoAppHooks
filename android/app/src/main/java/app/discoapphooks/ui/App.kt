@@ -263,6 +263,11 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     if (settled) vm.whatsNew?.let { WhatsNewSheet(it) { vm.whatsNew = null } }
 
     DMenu(menu, { menu = false }) {
+        // every box of the editor: Intégrations, messages, embeds, options…
+        DMenuItem("Tout déplier", Icons.Rounded.UnfoldMore, { menu = false; setBoxesOpen(allEditorBoxes(vm.doc), true) })
+        MenuDivider()
+        DMenuItem("Tout replier", Icons.Rounded.UnfoldLess, { menu = false; setBoxesOpen(allEditorBoxes(vm.doc), false) })
+        MenuDivider()
         DMenuItem("Importer un lien ou du JSON", Icons.Rounded.Download, { menu = false; importing = "" })
         MenuDivider()
         DMenuItem("Copier le lien de partage", Icons.Rounded.Link, {

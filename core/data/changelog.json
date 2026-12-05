@@ -1,6 +1,17 @@
 {
   "versions": [
     {
+      "version": "beta-0.11",
+      "date": "2026-12-05",
+      "title": "Tout déplier, tout replier",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Menu ⋯ de l'éditeur : « Tout déplier » et « Tout replier » ouvrent ou ferment d'un coup toutes les sections (Intégrations, messages, embeds, champs, composants, options…)." },
+        { "kind": "feature", "text": "Menu ⋯ de chaque message, embed, champ, conteneur, composant, bouton ou option : « Tout déplier » et « Tout replier » pour cet élément et tout ce qu'il contient." },
+        { "kind": "change", "text": "Vue du bot › Principal : sa bio (la description de son application) s'affiche en entier, avec le markdown et la mise en page de Discord (titres, listes, citations, liens, spoilers…)." }
+      ]
+    },
+    {
       "version": "beta-0.10",
       "date": "2026-12-05",
       "title": "Champs de texte redimensionnables",

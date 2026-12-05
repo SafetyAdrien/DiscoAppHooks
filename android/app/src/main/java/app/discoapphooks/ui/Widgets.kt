@@ -2,6 +2,8 @@
 
 package app.discoapphooks.ui
 
+import app.discoapphooks.at
+
 import androidx.compose.foundation.gestures.detectTapGestures
 
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -307,6 +309,8 @@ fun ItemActions(
     /** …or a custom edit action, with its accessibility label. */
     onEdit: (() -> Unit)? = null,
     editLabel: String = "Modifier (JSON)",
+    /** Element folded / unfolded with everything inside it (menu ⋯); defaults to [jsonPath]. */
+    foldPath: String? = jsonPath,
     extra: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit = {},
 ) {
     val dialogs = LocalDialogs.current
@@ -320,6 +324,16 @@ fun ItemActions(
         DMenuItem("Monter", Icons.Rounded.ArrowUpward, { menu = false; onMove(index, index - 1) }, enabled = index > 0)
         MenuDivider()
         DMenuItem("Descendre", Icons.Rounded.ArrowDownward, { menu = false; onMove(index, index + 1) }, enabled = index < count - 1)
+        val doc = LocalDoc.current
+        if (foldPath != null && doc != null) {
+            val keys = boxKeysUnder(doc.at(foldPath))
+            if (keys.isNotEmpty()) {
+                MenuDivider()
+                DMenuItem("Tout déplier", Icons.Rounded.UnfoldMore, { menu = false; setBoxesOpen(keys, true) })
+                MenuDivider()
+                DMenuItem("Tout replier", Icons.Rounded.UnfoldLess, { menu = false; setBoxesOpen(keys, false) })
+            }
+        }
         extra { menu = false }
     }
 }
@@ -474,6 +488,37 @@ private val boxOpenStates = androidx.compose.runtime.snapshots.SnapshotStateMap<
 
 /** Unfolds boxes from outside (e.g. "Connecter un bot" from a sheet). */
 fun openBoxes(vararg keys: String) { for (k in keys) boxOpenStates[k] = true }
+
+/** The document, for menus that fold / unfold an element and everything inside it. */
+val LocalDoc = androidx.compose.runtime.staticCompositionLocalOf<kotlinx.serialization.json.JsonElement?> { null }
+
+/** Sub-boxes named after their element's key (Fil, Options, Corps, Images…). */
+private val SUB_BOXES = listOf("thread", "options", "poll", "files", "author", "body", "fields", "images", "footer", "modal")
+
+/** Keys of every foldable box in and under [el]: each element's own box and its sub-boxes. */
+fun boxKeysUnder(el: kotlinx.serialization.json.JsonElement?): List<String> {
+    val out = mutableListOf<String>()
+    fun walk(e: kotlinx.serialization.json.JsonElement?) {
+        when (e) {
+            is kotlinx.serialization.json.JsonObject -> {
+                val k = (e["_key"] ?: e["_id"])?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                if (k != null) { out += k; SUB_BOXES.forEach { out += "$k-$it" } }
+                e.values.forEach(::walk)
+            }
+            is kotlinx.serialization.json.JsonArray -> e.forEach(::walk)
+            else -> {}
+        }
+    }
+    walk(el)
+    return out
+}
+
+/** Folds or unfolds these boxes at once. */
+fun setBoxesOpen(keys: Collection<String>, open: Boolean) { for (k in keys) boxOpenStates[k] = open }
+
+/** Every box of the editor, the Intégrations card included. */
+fun allEditorBoxes(doc: kotlinx.serialization.json.JsonElement?): List<String> =
+    listOf("connections", "targets", "bots", "webhook-profile") + boxKeysUnder(doc)
 
 /** Open state of a foldable element that is not a DBox (same memory, so "Corriger" can open it). */
 fun isBoxOpen(key: String): Boolean = boxOpenStates[key] ?: false

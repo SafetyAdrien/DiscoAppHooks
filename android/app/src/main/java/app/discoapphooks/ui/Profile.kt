@@ -511,9 +511,17 @@ private fun BotMainTab(vm: AppViewModel, onPresence: () -> Unit) {
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = dc.interactive)
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // The bot's bio (its application's description), in full, with
+    // Discord's markdown and layout (line breaks, lists, quotes, links…)
+    Card {
         Text("Bio", color = dc.header, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-        Text(user?.bio ?: "Pas encore de bio : ajoute-la avec « Modifier le profil du bot ».", color = if (user?.bio != null) dc.text else dc.muted, fontSize = 16.sp, lineHeight = 22.sp)
+        Spacer(Modifier.height(8.dp))
+        val bio = user?.bio
+        if (bio != null) {
+            Markdown(bio, style = androidx.compose.ui.text.TextStyle(fontSize = 15.sp, lineHeight = 21.sp), allowJumbo = false)
+        } else {
+            Hint("Pas encore de bio : ajoute-la avec « Modifier le profil du bot ».")
+        }
     }
     MemberSince(user?.createdMs)
 }
