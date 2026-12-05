@@ -229,12 +229,25 @@ pub fn template(kind: &str) -> Result<Value> {
     })
 }
 
+/// Older example messages forced "DiscoAppHooks" + Discord's default avatar
+/// as their profile. Without it the preview shows the webhook's profile, or
+/// Wumpus when there is no webhook: drop that exact pair from saved drafts.
+fn drop_example_profile(doc: &mut Value) {
+    const NAME: &str = "DiscoAppHooks";
+    const AVATAR: &str = "https://cdn.discordapp.com/embed/avatars/0.png";
+    let Some(messages) = doc.get_mut("messages").and_then(Value::as_array_mut) else { return };
+    for data in messages.iter_mut().filter_map(|m| m.get_mut("data").and_then(Value::as_object_mut)) {
+        if data.get("username").and_then(Value::as_str) == Some(NAME) && data.get("avatar_url").and_then(Value::as_str) == Some(AVATAR) {
+            data.remove("username");
+            data.remove("avatar_url");
+        }
+    }
+}
+
 pub fn example_doc() -> Value {
     let mut doc = json!({"version":"d2","messages":[
         {"data": {
             "content": "Bienvenue sur **DiscoAppHooks** 👋\nLe moyen le plus simple de composer des messages Discord *magnifiques* et de les envoyer avec un webhook.\n-# Tout se passe sur ton téléphone : rien n'est envoyé ailleurs que chez Discord.",
-            "username": "DiscoAppHooks",
-            "avatar_url": "https://cdn.discordapp.com/embed/avatars/0.png",
             "embeds": [
                 {
                     "title": "Qu'est-ce que c'est ?",
@@ -259,8 +272,6 @@ pub fn example_doc() -> Value {
             ]}]
         }},
         {"data": {
-            "username": "DiscoAppHooks",
-            "avatar_url": "https://cdn.discordapp.com/embed/avatars/0.png",
             "flags": MESSAGE_FLAG_IS_COMPONENTS_V2,
             "components": [
                 {"type": 17, "accent_color": 0x5865F2, "components": [
@@ -378,6 +389,10 @@ impl Engine {
         let doc = storage
             .load_draft()
             .and_then(|d| share::normalize(d).ok())
+            .map(|mut d| {
+                drop_example_profile(&mut d);
+                d
+            })
             .unwrap_or_else(example_doc);
         let targets = storage.load_targets();
         Ok(Arc::new(Engine {
@@ -892,11 +907,12 @@ impl Engine {
             return Err(CoreError::Invalid("Un objet JSON est attendu".into()));
         }
         self.edit(|i| {
-            if let Some(old) = i.editor.doc.pointer(&path) {
-                for k in ["_key", "_id"] {
-                    if let (Some(key), Some(map)) = (old.get(k).cloned(), v.as_object_mut()) {
-                        map.insert(k.into(), key);
-                    }
+            // The JSON shown hides the editor-only keys (`_key`, `_name`,
+            // `_modal`…): keep them, or applying would drop the element's
+            // name, its modal…
+            if let (Some(old), Some(map)) = (i.editor.doc.pointer(&path).and_then(Value::as_object), v.as_object_mut()) {
+                for (k, val) in old.iter().filter(|(k, _)| k.starts_with('_')) {
+                    map.entry(k.clone()).or_insert_with(|| val.clone());
                 }
             }
             i.editor.set(&path, v)
@@ -967,6 +983,24 @@ impl Engine {
 
     pub fn share_url(&self) -> String {
         share::share_url(&lock(&self.inner).editor.doc)
+    }
+
+    /// Network. A short Discohook link to the document, valid `ttl_seconds`
+    /// (5 min to 4 weeks). Local files are not included.
+    pub fn create_share_link(&self, ttl_seconds: u64) -> Result<share::ShortLink> {
+        let doc = lock(&self.inner).editor.doc.clone();
+        share::create_short_link(&doc, ttl_seconds)
+    }
+
+    /// Network. Replaces the document with a short Discohook link's
+    /// messages (`…/?share=ID`), undoable.
+    pub fn import_share_link(&self, link: String) -> Result<Snapshot> {
+        let id = share::short_link_id(&link).ok_or_else(|| CoreError::Invalid("Ce n'est pas un lien court Discohook".into()))?;
+        let doc = share::fetch_short_link(&id)?;
+        self.edit(|i| {
+            i.editor.replace(doc);
+            Ok(())
+        })
     }
 
     /// Persists the draft if it changed since the last flush.
@@ -1362,6 +1396,12 @@ fn start_thread(token: Option<String>, p: &crate::convert::Payload, channel_id: 
     })
 }
 
+/// Whether `text` is a short Discohook link (`…/?share=ID`), loaded online.
+#[uniffi::export]
+pub fn is_short_share_link(text: String) -> bool {
+    share::short_link_id(&text).is_some()
+}
+
 #[uniffi::export]
 pub fn parse_markdown(text: String, title: bool) -> String {
     let nodes = markdown::parse(&text, if title { Features::Title } else { Features::Full });
@@ -1514,6 +1554,36 @@ mod tests {
         assert_eq!(out["jumbo"], false);
         let out: Value = serde_json::from_str(&parse_markdown("🎉".into(), false)).unwrap();
         assert_eq!(out["jumbo"], true);
+    }
+
+    #[test]
+    fn example_profile_dropped_only_as_a_pair() {
+        let avatar = "https://cdn.discordapp.com/embed/avatars/0.png";
+        let mut doc = json!({"messages": [
+            {"data": {"username": "DiscoAppHooks", "avatar_url": avatar}},
+            {"data": {"username": "DiscoAppHooks", "avatar_url": "https://x/a.png"}},
+            {"data": {"username": "Moi", "avatar_url": avatar}},
+        ]});
+        drop_example_profile(&mut doc);
+        assert!(doc["messages"][0]["data"].get("username").is_none());
+        assert!(doc["messages"][0]["data"].get("avatar_url").is_none());
+        assert_eq!(doc["messages"][1]["data"]["username"], "DiscoAppHooks");
+        assert_eq!(doc["messages"][2]["data"]["avatar_url"], avatar);
+        assert!(example_doc()["messages"][0]["data"].get("username").is_none());
+    }
+
+    #[test]
+    fn element_json_keeps_editor_keys() {
+        let e = engine();
+        e.set_json("/messages/0/data/embeds".into(), r#"[{"title":"a","_name":"Promo","_key":"k1"}]"#.into()).unwrap();
+        let shown = e.element_json("/messages/0/data/embeds/0".into()).unwrap();
+        assert!(!shown.contains("_name"));
+        e.replace_element_json("/messages/0/data/embeds/0".into(), r#"{"title":"b"}"#.into()).unwrap();
+        let doc = lock(&e.inner).editor.doc.clone();
+        let embed = &doc["messages"][0]["data"]["embeds"][0];
+        assert_eq!(embed["title"], "b");
+        assert_eq!(embed["_name"], "Promo");
+        assert_eq!(embed["_key"], "k1");
     }
 
     #[test]

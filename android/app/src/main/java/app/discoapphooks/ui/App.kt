@@ -121,12 +121,8 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     val pending = vm.pendingImport
     LaunchedEffect(pending) { if (pending != null) { importing = pending; vm.pendingImport = null } }
 
-    val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) {
-            runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(vm.exportJson().toByteArray()) } }
-                .onSuccess { vm.toast("JSON enregistré") }.onFailure { vm.toast("Échec de l'enregistrement : ${it.message}") }
-        }
-    }
+    // ⋯ › Partager
+    var sharing by remember { mutableStateOf(false) }
 
     // editor and preview side by side on tablets only (never on a phone, even in landscape)
     val wide = LocalConfiguration.current.let { it.screenWidthDp >= 840 && it.smallestScreenWidthDp >= 600 }
@@ -228,8 +224,9 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                         }
                     } else {
                         EditorPane(vm, revealConnections = revealBots)
-                        // the bubble stays above the floating tab bar
-                        Box(Modifier.fillMaxSize().padding(bottom = bottomInset)) {
+                        // the bubble stays above the floating tab bar (a little lower
+                        // than before, without touching it)
+                        Box(Modifier.fillMaxSize().padding(bottom = (bottomInset - 20.dp).coerceAtLeast(0.dp))) {
                             PreviewBubble(onOpen = { focusManager.clearFocus(); previewOpen = true })
                         }
                     }
@@ -264,19 +261,18 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
 
     DMenu(menu, { menu = false }) {
         // every box of the editor: Intégrations, messages, embeds, options…
-        DMenuItem("Tout déplier", Icons.Rounded.UnfoldMore, { menu = false; setBoxesOpen(allEditorBoxes(vm.doc), true) })
-        MenuDivider()
-        DMenuItem("Tout replier", Icons.Rounded.UnfoldLess, { menu = false; setBoxesOpen(allEditorBoxes(vm.doc), false) })
+        // one toggle: everything open → "Tout replier", otherwise "Tout déplier"
+        val allKeys = allEditorBoxes(vm.doc, vm.targets.isNotEmpty())
+        val allOpen = allBoxesOpen(allKeys)
+        DMenuItem(
+            if (allOpen) "Tout replier" else "Tout déplier", if (allOpen) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+            { menu = false; setBoxesOpen(allKeys, !allOpen) },
+        )
         MenuDivider()
         DMenuItem("Importer un lien ou du JSON", Icons.Rounded.Download, { menu = false; importing = "" })
         MenuDivider()
-        DMenuItem("Copier le lien de partage", Icons.Rounded.Link, {
-            menu = false; clipboard.setText(AnnotatedString(vm.shareUrl())); vm.toast("Lien Discohook copié (fichiers locaux exclus)")
-        })
-        MenuDivider()
-        DMenuItem("Partager le JSON", Icons.Rounded.Share, { menu = false; shareText(ctx, vm.exportJson(), "Partager le JSON") })
-        MenuDivider()
-        DMenuItem("Enregistrer le JSON…", Icons.Rounded.SaveAlt, { menu = false; saveFile.launch("discoapphooks.json") })
+        // links, JSON file, copy, save: all in one sheet
+        DMenuItem("Partager", Icons.Rounded.Share, { menu = false; sharing = true })
         MenuDivider()
         DMenuItem("Réinitialiser l'éditeur", Icons.Rounded.RestartAlt, { menu = false; confirmReset = true }, danger = true)
     }
@@ -288,12 +284,14 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
         is EditorDialog.Json -> JsonEditorDialog(vm, d.messageIndex) { dialog = null }
         is EditorDialog.ElementJson -> ElementJsonDialog(vm, d.path, d.title) { dialog = null }
         is EditorDialog.RenameMessage -> RenameMessageDialog(vm, d.messageIndex) { dialog = null }
+        is EditorDialog.RenameElement -> RenameDialog(vm, d.path, d.defaultName) { dialog = null }
         is EditorDialog.Restore -> RestoreDialog(vm, d.messageIndex) { dialog = null }
         EditorDialog.AddMessage -> AddMessageDialog(vm) { dialog = null }
         is EditorDialog.Confirm -> ConfirmDialog(d.title, d.text, onConfirm = d.action, onDismiss = { dialog = null })
     }
     if (showSend) SendSheet(vm, { showSend = false }, onAddTarget = { showSend = false; dialog = EditorDialog.AddTarget })
     importing?.let { ImportDialog(vm, it) { importing = null } }
+    if (sharing) ShareSheet(vm) { sharing = false }
     if (confirmReset) {
         ConfirmDialog(
             "Réinitialiser l'éditeur ?", "Tous les messages seront remplacés par un message vide. Annulable avec ↶.",
@@ -452,6 +450,14 @@ private fun PreviewBubble(onOpen: () -> Unit) {
         val scope = rememberCoroutineScope()
         LaunchedEffect(w, h) { x.snapTo(if (side > 0) w - size - margin else margin); y.snapTo(yFrac * (h - size)) }
         val spring = androidx.compose.animation.core.spring<Float>(dampingRatio = 0.75f, stiffness = 500f)
+        // unused for 10 s → tucked into its edge (arrow tab), to free the screen
+        var lastUse by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(docked, lastUse) {
+            if (docked) return@LaunchedEffect
+            kotlinx.coroutines.delay(10_000)
+            x.animateTo(if (side > 0) w else -size, spring)
+            docked = true
+        }
 
         androidx.compose.animation.AnimatedVisibility(
             !docked,
@@ -467,7 +473,9 @@ private fun PreviewBubble(onOpen: () -> Unit) {
                     .background(dc.brand)
                     .pointerInput(w, h) {
                         detectDragGestures(
+                            onDragStart = { lastUse = System.currentTimeMillis() },
                             onDragEnd = {
+                                lastUse = System.currentTimeMillis()
                                 yFrac = (y.value / (h - size)).coerceIn(0f, 1f)
                                 val left = x.value < (w - size) / 2
                                 side = if (left) -1 else 1
@@ -489,7 +497,7 @@ private fun PreviewBubble(onOpen: () -> Unit) {
                             }
                         }
                     }
-                    .clickable(onClick = onOpen),
+                    .clickable { lastUse = System.currentTimeMillis(); onOpen() },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Rounded.Visibility, "Aperçu", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(26.dp)) }
         }
@@ -507,6 +515,7 @@ private fun PreviewBubble(onOpen: () -> Unit) {
             Box(
                 Modifier.size(26.dp, 56.dp).shadow(6.dp, shape).clip(shape).background(dc.brand)
                     .clickable {
+                        lastUse = System.currentTimeMillis()
                         docked = false
                         scope.launch { x.animateTo(if (side > 0) w - size - margin else margin, spring) }
                     },

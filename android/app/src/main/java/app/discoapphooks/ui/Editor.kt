@@ -59,6 +59,8 @@ sealed class EditorDialog {
     data class EditTarget(val target: WebhookTarget) : EditorDialog()
     data class Json(val messageIndex: Int) : EditorDialog()
     data class RenameMessage(val messageIndex: Int) : EditorDialog()
+    /** Name of any element (embed, field, component…) shown in the editor only. */
+    data class RenameElement(val path: String, val defaultName: String) : EditorDialog()
     /** JSON of any element (embed, field, component…). */
     data class ElementJson(val path: String, val title: String) : EditorDialog()
     data class Restore(val messageIndex: Int) : EditorDialog()
@@ -980,11 +982,11 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
     val p = "$d/embeds/$i"
     val color = e.long("color")
     DBox(
-        e.key, "Embed ${i + 1}", subtitle = e.str("title") ?: e.str("description") ?: e.child("author")?.str("name"),
+        e.key, e.named("Embed ${i + 1}"), subtitle = e.str("title") ?: e.str("description") ?: e.child("author")?.str("name"),
         accent = color?.let { Color(0xFF000000 or it) } ?: dc.embedBorder,
         issuePath = p, dragHandle = handle, dragging = dragging,
         actions = {
-            ItemActions(i, count, { a, b -> vm.move("$d/embeds", a, b) }, { vm.remove(p) }, { vm.duplicate(p) }, count < vm.limits.embeds.toInt(), jsonPath = p, jsonTitle = "JSON de l'embed ${i + 1}")
+            ItemActions(i, count, { a, b -> vm.move("$d/embeds", a, b) }, { vm.remove(p) }, { vm.duplicate(p) }, count < vm.limits.embeds.toInt(), jsonPath = p, jsonTitle = "JSON de l'embed ${i + 1}", renameDefault = "Embed ${i + 1}")
         },
     ) {
         DBox("${e.key}-author", "Auteur", issuePath = "$p/author") {
@@ -1012,10 +1014,10 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
                     val fp = "$p/fields/$fi"
                     DBox(
                         // a field is just a name and a value: "Champ N", its name as a hint
-                        f.key, "Champ ${fi + 1}", issuePath = fp,
+                        f.key, f.named("Champ ${fi + 1}"), issuePath = fp,
                         subtitle = f.str("name")?.takeIf { it.isNotBlank() }?.lineSequence()?.first(),
                         actions = {
-                            ItemActions(fi, fields.size, { a, b -> vm.move("$p/fields", a, b) }, { vm.remove(fp) }, { vm.duplicate(fp) }, fields.size < vm.limits.fields.toInt(), jsonPath = fp, jsonTitle = "JSON du champ ${fi + 1}")
+                            ItemActions(fi, fields.size, { a, b -> vm.move("$p/fields", a, b) }, { vm.remove(fp) }, { vm.duplicate(fp) }, fields.size < vm.limits.fields.toInt(), jsonPath = fp, jsonTitle = "JSON du champ ${fi + 1}", renameDefault = "Champ ${fi + 1}")
                         },
                     ) {
                         // both required by Discord, as Discohook marks them

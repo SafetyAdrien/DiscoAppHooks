@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="updates" path="updates/" />
+    <!-- Partager › Fichier JSON -->
+    <cache-path name="share" path="share/" />
     <external-cache-path name="updates_ext" path="updates/" />
 </paths>

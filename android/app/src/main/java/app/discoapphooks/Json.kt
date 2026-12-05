@@ -43,6 +43,9 @@ fun JsonElement?.at(pointer: String): JsonElement? {
     return cur
 }
 
+/** The element's editor name (pencil › Renommer), else [default]. Never sent to Discord. */
+fun JsonObject.named(default: String): String = str("_name")?.takeIf { it.isNotBlank() } ?: default
+
 /** Stable editor key (`_key`, or `_id` for messages). */
 val JsonObject.key: String get() = str("_key") ?: str("_id") ?: hashCode().toString()
 

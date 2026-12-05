@@ -283,10 +283,10 @@ private fun ModalItemEditor(vm: AppViewModel, ip: String, i: Int, item: JsonObje
         else -> "Texte court"
     }
     DBox(
-        item.key, kind, subtitle = item.str("label") ?: item.str("content"), issuePath = ip,
+        item.key, item.named(kind), subtitle = item.str("label") ?: item.str("content"), issuePath = ip,
         dragHandle = handle, dragging = dragging,
         actions = {
-            ItemActions(i, count, { a, b -> vm.move(ip.substringBeforeLast('/'), a, b) }, { vm.remove(ip) }, { vm.duplicate(ip) }, count < 5, jsonPath = ip, jsonTitle = "JSON · $kind")
+            ItemActions(i, count, { a, b -> vm.move(ip.substringBeforeLast('/'), a, b) }, { vm.remove(ip) }, { vm.duplicate(ip) }, count < 5, jsonPath = ip, jsonTitle = "JSON · $kind", renameDefault = kind)
         },
     ) {
         if (type == CT.TEXT_DISPLAY) {

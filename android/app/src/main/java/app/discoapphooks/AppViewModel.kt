@@ -211,6 +211,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun exportJson(pretty: Boolean = true): String = engine.exportJson(pretty)
     fun shareUrl(): String = engine.shareUrl()
 
+    /** Network. Short Discohook link valid [ttlSeconds] (5 min – 4 weeks). */
+    fun createShareLink(ttlSeconds: Long, onError: (String) -> Unit, onDone: (uniffi.discohook_core.ShortLink) -> Unit) =
+        io(onDone, onError) { engine.createShareLink(ttlSeconds.toULong()) }
+
+    /** Network. Replaces the document with a short Discohook link's messages. */
+    fun importShareLink(link: String, onError: (String) -> Unit, onDone: () -> Unit) =
+        io({ s: Snapshot -> applySnapshot(s); onDone() }, onError) { engine.importShareLink(link.trim()) }
+
+    /** The document as a .json file in the cache, ready to send to another app. */
+    fun exportJsonFile(): java.io.File {
+        val dir = java.io.File(getApplication<Application>().cacheDir, "share").apply { mkdirs() }
+        return java.io.File(dir, "discoapphooks.json").apply { writeText(exportJson()) }
+    }
+
     fun issuesUnder(prefix: String): List<Issue> =
         shownIssues.filter { it.path == prefix || it.path.startsWith("$prefix/") }
 
@@ -248,7 +262,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             targets.firstOrNull { it.enabled }?.let { return Profile(it.name, it.avatarUrl) }
             botUser?.takeIf { hasBot }?.let { return Profile(it.name, it.avatarUrl.replace("size=64", "size=128")) }
             targets.firstOrNull()?.let { return Profile(it.name, it.avatarUrl) }
-            return Profile("DiscoAppHooks", null)
+            // no webhook yet: Discord's default profile, as a webhook without avatar shows
+            return Profile("Wumpus", "https://cdn.discordapp.com/embed/avatars/0.png")
         }
 
     // ── network helpers ─────────────────────────────────────────────────

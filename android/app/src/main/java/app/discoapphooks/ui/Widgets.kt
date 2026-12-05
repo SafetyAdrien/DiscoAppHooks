@@ -2,7 +2,19 @@
 
 package app.discoapphooks.ui
 
+import app.discoapphooks.CT
+
+import app.discoapphooks.isV2
+
+import app.discoapphooks.has
+
+import app.discoapphooks.child
+
+import app.discoapphooks.long
+
 import app.discoapphooks.at
+import app.discoapphooks.str
+import kotlinx.serialization.json.JsonObject
 
 import androidx.compose.foundation.gestures.detectTapGestures
 
@@ -311,12 +323,16 @@ fun ItemActions(
     editLabel: String = "Modifier (JSON)",
     /** Element folded / unfolded with everything inside it (menu ⋯); defaults to [jsonPath]. */
     foldPath: String? = jsonPath,
+    /** Name shown when the element has none: the pencil renames it, its JSON moves to the menu. */
+    renameDefault: String? = null,
     extra: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit = {},
 ) {
     val dialogs = LocalDialogs.current
     var menu by remember { mutableStateOf(false) }
-    val edit = onEdit ?: jsonPath?.let { p -> { dialogs(EditorDialog.ElementJson(p, jsonTitle)) } }
-    if (edit != null) HeaderAction(Icons.Outlined.Edit, editLabel, edit)
+    // pencil = rename (as for messages); the JSON editor is in the ⋯ menu
+    val rename = if (onEdit == null && jsonPath != null && renameDefault != null) ({ dialogs(EditorDialog.RenameElement(jsonPath, renameDefault)) }) else null
+    val edit = onEdit ?: rename ?: jsonPath?.let { p -> { dialogs(EditorDialog.ElementJson(p, jsonTitle)) } }
+    if (edit != null) HeaderAction(Icons.Outlined.Edit, if (rename != null) "Renommer" else editLabel, edit)
     if (onDuplicate != null) HeaderAction(Icons.Outlined.ContentCopy, "Dupliquer", onDuplicate, enabled = canDuplicate)
     HeaderAction(Icons.Outlined.Delete, "Supprimer", onDelete)
     HeaderAction(Icons.Rounded.MoreHoriz, "Plus d'actions", { menu = true })
@@ -326,13 +342,24 @@ fun ItemActions(
         DMenuItem("Descendre", Icons.Rounded.ArrowDownward, { menu = false; onMove(index, index + 1) }, enabled = index < count - 1)
         val doc = LocalDoc.current
         if (foldPath != null && doc != null) {
-            val keys = boxKeysUnder(doc.at(foldPath))
+            val parentList = foldPath.split('/').dropLast(1).lastOrNull()
+            val keys = boxKeysUnder(doc.at(foldPath), parentList)
             if (keys.isNotEmpty()) {
+                // one toggle: everything open → fold it all, otherwise unfold it all
+                val open = allBoxesOpen(keys)
                 MenuDivider()
-                DMenuItem("Tout déplier", Icons.Rounded.UnfoldMore, { menu = false; setBoxesOpen(keys, true) })
-                MenuDivider()
-                DMenuItem("Tout replier", Icons.Rounded.UnfoldLess, { menu = false; setBoxesOpen(keys, false) })
+                DMenuItem(
+                    if (open) "Tout replier" else "Tout déplier", if (open) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                    { menu = false; setBoxesOpen(keys, !open) },
+                )
             }
+        }
+        if (rename != null) {
+            MenuDivider()
+            // titled with the element's name once it has one ("JSON · Trait fin")
+            val name = (doc?.at(jsonPath!!) as? JsonObject)?.str("_name")?.takeIf { it.isNotBlank() }
+            val title = if (name != null) "JSON · $name" else jsonTitle
+            DMenuItem("Éditer le JSON", Icons.Rounded.DataObject, { menu = false; dialogs(EditorDialog.ElementJson(jsonPath!!, title)) })
         }
         extra { menu = false }
     }
@@ -492,33 +519,51 @@ fun openBoxes(vararg keys: String) { for (k in keys) boxOpenStates[k] = true }
 /** The document, for menus that fold / unfold an element and everything inside it. */
 val LocalDoc = androidx.compose.runtime.staticCompositionLocalOf<kotlinx.serialization.json.JsonElement?> { null }
 
-/** Sub-boxes named after their element's key (Fil, Options, Corps, Images…). */
-private val SUB_BOXES = listOf("thread", "options", "poll", "files", "author", "body", "fields", "images", "footer", "modal")
-
-/** Keys of every foldable box in and under [el]: each element's own box and its sub-boxes. */
-fun boxKeysUnder(el: kotlinx.serialization.json.JsonElement?): List<String> {
+/**
+ * Keys of every foldable box in and under [el]: each element's own box and
+ * its sub-boxes (Fil, Fichiers, Options, Sondage for a message; Auteur,
+ * Corps, Champs, Images, Pied de page for an embed; Modal for a button).
+ * Texts inside a section are not boxes and are left out.
+ */
+fun boxKeysUnder(el: kotlinx.serialization.json.JsonElement?, listName: String? = null, parentType: Long? = null): List<String> {
     val out = mutableListOf<String>()
-    fun walk(e: kotlinx.serialization.json.JsonElement?) {
+    fun keyOf(o: kotlinx.serialization.json.JsonObject) = (o["_key"] ?: o["_id"])?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+    fun walk(e: kotlinx.serialization.json.JsonElement?, list: String?, parentT: Long?) {
         when (e) {
             is kotlinx.serialization.json.JsonObject -> {
-                val k = (e["_key"] ?: e["_id"])?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                if (k != null) { out += k; SUB_BOXES.forEach { out += "$k-$it" } }
-                e.values.forEach(::walk)
+                val k = keyOf(e)
+                val type = e.long("type")
+                val isSectionText = list == "components" && parentT == CT.SECTION.toLong()
+                if (k != null && !isSectionText && list != "answers") {
+                    out += k
+                    when (list) {
+                        "messages" -> {
+                            out += listOf("$k-thread", "$k-files", "$k-options")
+                            if (e.child("data")?.isV2() != true) out += "$k-poll"
+                        }
+                        "embeds" -> out += listOf("$k-author", "$k-body", "$k-fields", "$k-images", "$k-footer")
+                    }
+                    if (e.has("_modal")) out += "$k-modal"
+                }
+                for ((name, v) in e) walk(v, name, type ?: parentT)
             }
-            is kotlinx.serialization.json.JsonArray -> e.forEach(::walk)
+            is kotlinx.serialization.json.JsonArray -> e.forEach { walk(it, list, parentT) }
             else -> {}
         }
     }
-    walk(el)
+    walk(el, listName, parentType)
     return out
 }
+
+/** True when every one of these boxes is open (the toggle then folds them). */
+fun allBoxesOpen(keys: Collection<String>): Boolean = keys.isNotEmpty() && keys.all { boxOpenStates[it] == true }
 
 /** Folds or unfolds these boxes at once. */
 fun setBoxesOpen(keys: Collection<String>, open: Boolean) { for (k in keys) boxOpenStates[k] = open }
 
 /** Every box of the editor, the Intégrations card included. */
-fun allEditorBoxes(doc: kotlinx.serialization.json.JsonElement?): List<String> =
-    listOf("connections", "targets", "bots", "webhook-profile") + boxKeysUnder(doc)
+fun allEditorBoxes(doc: kotlinx.serialization.json.JsonElement?, hasWebhooks: Boolean): List<String> =
+    listOf("connections", "targets", "bots") + (if (hasWebhooks) listOf("webhook-profile") else emptyList()) + boxKeysUnder(doc)
 
 /** Open state of a foldable element that is not a DBox (same memory, so "Corriger" can open it). */
 fun isBoxOpen(key: String): Boolean = boxOpenStates[key] ?: false
@@ -1054,18 +1099,24 @@ fun <T> Segmented(
     colorFor: ((T) -> Color)? = null,
     /** Pills by default; [ComponentShape] for Discord component choices. */
     shape: Shape = CircleShape,
+    /** Equal-width grid of this many chips per row, instead of chips that wrap where they fall. */
+    columns: Int? = null,
 ) {
     val dc = Dc.c
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(
+        modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+        maxItemsInEachRow = columns ?: Int.MAX_VALUE,
+    ) {
         for ((value, label) in options) {
             val sel = value == selected
             val active = colorFor?.invoke(value) ?: dc.brand
             Box(
-                Modifier
+                (if (columns != null) Modifier.weight(1f) else Modifier)
                     .clip(shape)
                     .background(if (sel) active else dc.btnSecondary)
                     .clickable { onSelect(value) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(label, color = if (sel) Color.White else dc.header, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }

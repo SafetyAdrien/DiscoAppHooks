@@ -1,6 +1,21 @@
 {
   "versions": [
     {
+      "version": "beta-0.12",
+      "date": "2026-12-05",
+      "title": "Partager, renommer, Wumpus",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Menu ⋯ › « Partager » ouvre un volet unique : choisis la durée du lien (1 h, 24 h, 7 j, 4 semaines, une durée perso de 5 minutes à 4 semaines, ou illimité), puis copie, partage ou ouvre-le dans Discohook. Plus bas : envoyer le fichier JSON, copier le JSON ou l'enregistrer." },
+        { "kind": "feature", "text": "Les liens courts Discohook (?share=…) s'importent maintenant depuis « Importer un lien ou du JSON »." },
+        { "kind": "change", "text": "Embeds, champs, composants, boutons, options et éléments de formulaire : le crayon renomme l'élément (comme pour les messages) et son JSON s'édite depuis le menu ⋯ › « Éditer le JSON ». Le nom reste dans l'éditeur, il n'est jamais envoyé sur Discord." },
+        { "kind": "change", "text": "« Tout déplier » et « Tout replier » deviennent un seul bouton qui change selon l'état : tout est ouvert → « Tout replier », sinon « Tout déplier »." },
+        { "kind": "change", "text": "Sans webhook, l'aperçu montre le profil par défaut : « Wumpus », avec l'avatar par défaut de Discord." },
+        { "kind": "visual", "text": "Le bouton d'aperçu (l'œil) descend un peu, sans toucher la barre de navigation, et se range dans le bord de l'écran après 10 secondes sans servir." },
+        { "kind": "fix", "text": "« Appliquer » dans l'éditeur JSON d'un élément ne lui fait plus perdre son nom ni le formulaire de son bouton." }
+      ]
+    },
+    {
       "version": "beta-0.11",
       "date": "2026-12-05",
       "title": "Tout déplier, tout replier",

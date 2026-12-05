@@ -124,17 +124,23 @@ fun EditTargetDialog(vm: AppViewModel, target: WebhookTarget, onDismiss: () -> U
 fun ImportDialog(vm: AppViewModel, initial: String, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf(initial) }
     var error by remember { mutableStateOf<String?>(null) }
-    DDialog("Importer", onDismiss, confirmText = "Remplacer", confirmEnabled = text.isNotBlank(), onConfirm = {
-        error = vm.tryEdit { importText(text) }
-        if (error == null) onDismiss()
+    // a short link (?share=…) is loaded online from discohook.app
+    val short = uniffi.discohook_core.isShortShareLink(text)
+    DDialog("Importer", onDismiss, confirmText = "Remplacer", confirmEnabled = text.isNotBlank(), loading = vm.busy, onConfirm = {
+        if (short) {
+            vm.importShareLink(text, { error = it }) { onDismiss() }
+        } else {
+            error = vm.tryEdit { importText(text) }
+            if (error == null) onDismiss()
+        }
     }) {
-        Hint("Colle un lien de partage Discohook (discohook.app/?data=…) ou du JSON (message, webhook payload ou backup).")
+        Hint("Colle un lien de partage Discohook (?data=… ou lien court ?share=…) ou du JSON (message, webhook payload ou backup).")
         DField(
             text, { text = it; error = null }, "Lien ou JSON", singleLine = false, minLines = 5, monospace = true,
             trailing = { PasteButton { text = it } },
         )
         ErrorBox(error)
-        DButton("Ajouter à la suite des messages", {
+        if (!short) DButton("Ajouter à la suite des messages", {
             error = vm.tryEdit { appendText(text) }
             if (error == null) onDismiss()
         }, kind = BtnKind.SECONDARY, enabled = text.isNotBlank(), modifier = Modifier.fillMaxWidth())
@@ -153,6 +159,21 @@ fun RenameMessageDialog(vm: AppViewModel, index: Int, onDismiss: () -> Unit) {
             trailing = if (name.isNotEmpty()) ({ IconAction(Icons.Rounded.Close, "Effacer", { name = "" }, size = 28.dp) }) else null,
         )
         Hint("Pour t'y retrouver dans l'éditeur : le nom n'est pas envoyé sur Discord. Laisse vide pour revenir à « Message ${index + 1} ».")
+    }
+}
+
+/** Names an element (embed, field, component…) for the editor; never sent to Discord. */
+@Composable
+fun RenameDialog(vm: AppViewModel, path: String, defaultName: String, onDismiss: () -> Unit) {
+    val current = (vm.doc.at(path) as? kotlinx.serialization.json.JsonObject)?.str("_name").orEmpty()
+    var name by remember { mutableStateOf(current) }
+    val apply = { vm.setText("$path/_name", name.trim()); onDismiss() }
+    DDialog("Renommer « $defaultName »", onDismiss, confirmText = "Enregistrer", onConfirm = apply) {
+        DField(
+            name, { name = it }, "Nom", placeholder = defaultName, maxLength = 80, onDone = apply,
+            trailing = if (name.isNotEmpty()) ({ IconAction(Icons.Rounded.Close, "Effacer", { name = "" }, size = 28.dp) }) else null,
+        )
+        Hint("Pour t'y retrouver dans l'éditeur : le nom n'est pas envoyé sur Discord. Laisse vide pour revenir à « $defaultName ».")
     }
 }
 

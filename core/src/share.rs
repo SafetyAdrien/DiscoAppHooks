@@ -102,7 +102,7 @@ pub fn import_text(text: &str) -> Result<Value> {
         }
         if params.iter().any(|(k, _)| k == "share") || u.path().starts_with("/link") {
             return Err(CoreError::Invalid(
-                "Les liens courts Discohook (?share=…) passent par le serveur Discohook : ouvre-le dans un navigateur puis copie le JSON (Options → JSON)".into(),
+                "Lien court Discohook : il se charge en ligne (Importer un lien ou du JSON)".into(),
             ));
         }
         return Err(CoreError::Invalid("Ce lien ne contient pas de message Discohook".into()));
@@ -139,6 +139,77 @@ pub fn export_doc(doc: &Value, keep_message_ids: bool) -> Value {
     out
 }
 
+// ── short links (Discohook's share API) ──────────────────────────────────
+
+/// A short share link created on discohook.app, valid until `expires_ms`.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ShortLink {
+    pub url: String,
+    pub expires_ms: i64,
+}
+
+/// Validity Discohook accepts for a short link (seconds): 5 min to 4 weeks.
+pub const SHORT_LINK_TTL: std::ops::RangeInclusive<u64> = 300..=2_419_200;
+
+fn shared_payload(doc: &Value) -> Value {
+    let data = export_doc(doc, false);
+    json!({"version":"d2","messages": data.get("messages").cloned().unwrap_or(json!([]))})
+}
+
+fn http_error(e: ureq::Error, what: &str) -> CoreError {
+    match e {
+        ureq::Error::Status(429, _) => CoreError::Network("Discohook limite les liens créés : réessaie dans quelques secondes".into()),
+        ureq::Error::Status(404, _) => CoreError::Invalid("Ce lien court a expiré ou n'existe pas".into()),
+        ureq::Error::Status(code, r) => {
+            let msg = r.into_string().ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("message").and_then(Value::as_str).map(String::from));
+            CoreError::Network(format!("{what} : {}", msg.unwrap_or_else(|| format!("HTTP {code}"))))
+        }
+        ureq::Error::Transport(t) => CoreError::Network(format!("{what} impossible : {t}")),
+    }
+}
+
+/// Network. Creates a short link `https://discohook.app/?share=…` that
+/// Discohook keeps for `ttl_secs` (clamped to 5 min – 4 weeks). Local
+/// files are not part of it.
+pub fn create_short_link(doc: &Value, ttl_secs: u64) -> Result<ShortLink> {
+    let ttl = ttl_secs.clamp(*SHORT_LINK_TTL.start(), *SHORT_LINK_TTL.end());
+    let body = json!({ "data": shared_payload(doc), "ttl": ttl });
+    let res = crate::webhook::agent()
+        .post(&format!("{SHARE_ORIGIN}/api/v1/share"))
+        .set("Content-Type", "application/json")
+        .send_string(&body.to_string())
+        .map_err(|e| http_error(e, "Création du lien"))?;
+    let v: Value = serde_json::from_str(&res.into_string()?)?;
+    let url = v.get("url").and_then(Value::as_str).ok_or_else(|| CoreError::Network("Réponse inattendue de Discohook".into()))?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let expires_ms = v
+        .get("expires")
+        .and_then(Value::as_str)
+        .and_then(crate::account::iso_ms)
+        .unwrap_or(now + ttl as i64 * 1000);
+    Ok(ShortLink { url: url.to_string(), expires_ms })
+}
+
+/// The id of a Discohook short link (`…/?share=ID`), if `text` is one.
+pub fn short_link_id(text: &str) -> Option<String> {
+    let u = url::Url::parse(text.trim()).ok()?;
+    if !matches!(u.host_str()?, "discohook.app" | "discohook.org" | "www.discohook.app" | "share.discohook.app") {
+        return None;
+    }
+    u.query_pairs().find(|(k, _)| k == "share").map(|(_, v)| v.into_owned()).filter(|v| v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
+
+/// Network. The document behind a short link, as `import_text` would give it.
+pub fn fetch_short_link(id: &str) -> Result<Value> {
+    let res = crate::webhook::agent()
+        .get(&format!("{SHARE_ORIGIN}/api/v1/share/{id}"))
+        .call()
+        .map_err(|e| http_error(e, "Lien court"))?;
+    let v: Value = serde_json::from_str(&res.into_string()?)?;
+    let data = v.get("data").cloned().ok_or_else(|| CoreError::Network("Réponse inattendue de Discohook".into()))?;
+    normalize(data)
+}
+
 pub fn share_url(doc: &Value) -> String {
     let data = export_doc(doc, false);
     let payload = json!({"version":"d2","messages": data.get("messages").cloned().unwrap_or(json!([]))});
@@ -158,6 +229,27 @@ pub fn message_count(doc: &Value) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "network: creates a 5-minute link on discohook.app"]
+    fn short_link_round_trip() {
+        let doc = json!({"version":"d2","messages":[{"data":{"content":"test DiscoAppHooks (5 min)"}}]});
+        let link = create_short_link(&doc, 300).unwrap();
+        assert!(link.url.starts_with("https://discohook.app/?share="), "{}", link.url);
+        let id = short_link_id(&link.url).unwrap();
+        let back = fetch_short_link(&id).unwrap();
+        assert_eq!(back["messages"][0]["data"]["content"], "test DiscoAppHooks (5 min)");
+        println!("{} expire {}", link.url, link.expires_ms);
+    }
+
+    #[test]
+    fn short_link_ids() {
+        assert_eq!(short_link_id("https://discohook.app/?share=AbC12345").as_deref(), Some("AbC12345"));
+        assert_eq!(short_link_id(" https://discohook.org/?share=xyz "), Some("xyz".into()));
+        assert_eq!(short_link_id("https://example.com/?share=xyz"), None);
+        assert_eq!(short_link_id("https://discohook.app/?data=abc"), None);
+        assert!(import_text("https://discohook.app/?share=abc").is_err());
+    }
 
     #[test]
     fn share_roundtrip() {
