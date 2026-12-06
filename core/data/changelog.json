@@ -1,6 +1,17 @@
 {
   "versions": [
     {
+      "version": "beta-0.14.1",
+      "date": "2026-12-06",
+      "title": "Correctif de sécurité",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "fix", "text": "Sécurité : un lien Discohook, un JSON collé ou un fichier de sauvegardes piégé pouvait désigner un fichier privé de l'app (comme les tokens des webhooks ou du bot) comme « pièce jointe », envoyée au prochain envoi. Tout ce qui vient de l'extérieur perd désormais ses données internes, et l'app n'envoie plus que les fichiers importés par toi." },
+        { "kind": "fix", "text": "Sécurité : les éditeurs JSON (message et éléments) ne peuvent plus ajouter de fichiers locaux ; ceux du message restent." },
+        { "kind": "fix", "text": "Sécurité : le type d'un fichier envoyé est vérifié avant d'entrer dans la requête envoyée à Discord." }
+      ]
+    },
+    {
       "version": "beta-0.14",
       "date": "2026-12-06",
       "title": "Markdown fidèle à Discord, fichiers et @silent",

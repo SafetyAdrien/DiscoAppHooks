@@ -410,6 +410,26 @@ impl Engine {
         self.storage.save_targets(t)
     }
 
+    /// Only the app's own copies of imported files (`<data>/attachments/…`)
+    /// are uploaded. Any other path, wherever it comes from (an imported or
+    /// pasted document, a `..`, a symbolic link), could be one of the app's
+    /// private files, such as its tokens: refused.
+    fn check_uploads(&self, files: &[webhook::UploadFile]) -> Result<()> {
+        let root = std::fs::canonicalize(self.storage.dir().join("attachments")).ok();
+        for f in files {
+            let real = std::fs::canonicalize(&f.path)
+                .map_err(|_| CoreError::Invalid(format!("Fichier « {} » introuvable : importe-le de nouveau", f.filename)))?;
+            let inside = root.as_ref().is_some_and(|r| real.starts_with(r) && real != *r);
+            if !inside || !real.is_file() {
+                return Err(CoreError::Invalid(format!(
+                    "Fichier « {} » refusé : seuls les fichiers importés dans l'app peuvent être envoyés",
+                    f.filename
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Keeps a copy of the editor before it gets replaced (if enabled).
     fn keep_before_replace(&self, inner: &Inner, detail: &str) {
         let s = &inner.settings;
@@ -973,6 +993,8 @@ impl Engine {
         if !v.is_object() {
             return Err(CoreError::Invalid("Un objet JSON est attendu".into()));
         }
+        // editor-only keys come from the element, never from pasted JSON
+        strip_private(&mut v);
         self.edit(|i| {
             // The JSON shown hides the editor-only keys (`_key`, `_name`,
             // `_modal`…): keep them, or applying would drop the element's
@@ -991,11 +1013,15 @@ impl Engine {
         if !data.is_object() {
             return Err(CoreError::Invalid("Un objet JSON est attendu".into()));
         }
+        // editor-only keys (files, thread…) come from the message, never from
+        // pasted JSON: a pasted `_files` could point at any file
+        strip_private(&mut data);
         self.edit(|i| {
             let path = format!("/messages/{message_index}/data");
-            let files = i.editor.doc.pointer(&format!("{path}/_files")).cloned();
-            if let (Some(f), Some(map)) = (files, data.as_object_mut()) {
-                map.insert("_files".into(), f);
+            if let (Some(old), Some(map)) = (i.editor.doc.pointer(&path).and_then(Value::as_object), data.as_object_mut()) {
+                for (k, val) in old.iter().filter(|(k, _)| k.starts_with('_')) {
+                    map.insert(k.clone(), val.clone());
+                }
             }
             i.editor.set(&path, data)
         })
@@ -1164,6 +1190,7 @@ impl Engine {
             return Err(CoreError::Invalid(format!("Message {} : {}", message_index + 1, first.message)));
         }
         let mut p = build_payload(&msg, t.application_id.is_some(), t.thread_id.as_deref());
+        self.check_uploads(&p.files)?;
         // known to be a regular channel: the post title starts a thread instead
         let kind = t.guild_id.as_ref().zip(t.channel_id.as_ref()).and_then(|(g, c)| {
             lock(&self.guilds).get(g).and_then(|gd| gd.channels.iter().find(|ch| &ch.id == c).map(|ch| ch.kind))
@@ -1198,6 +1225,7 @@ impl Engine {
             return Err(CoreError::Invalid(format!("Message {} : {}", message_index + 1, first.message)));
         }
         let mut p = build_payload(&msg, true, None);
+        self.check_uploads(&p.files)?;
         let mut body = p.body.clone();
         let mut thread_name = None;
         if let Some(map) = body.as_object_mut() {
@@ -1840,6 +1868,52 @@ mod tests {
         assert_eq!(doc["messages"][1]["data"]["username"], "DiscoAppHooks");
         assert_eq!(doc["messages"][2]["data"]["avatar_url"], avatar);
         assert!(example_doc()["messages"][0]["data"].get("username").is_none());
+    }
+
+    #[test]
+    fn only_imported_files_are_uploaded() {
+        let dir = std::env::temp_dir().join(format!("dah-up-{}", random_key(6)));
+        let e = Engine::new(dir.to_string_lossy().into()).unwrap();
+        let up = |path: &std::path::Path| webhook::UploadFile {
+            field: "files[0]".into(), filename: "a.png".into(), content_type: "image/png".into(), path: path.to_string_lossy().into(),
+        };
+        // the app's copy of an imported file: allowed
+        let ok = dir.join("attachments/123/a.png");
+        std::fs::create_dir_all(ok.parent().unwrap()).unwrap();
+        std::fs::write(&ok, b"png").unwrap();
+        assert!(e.check_uploads(&[up(&ok)]).is_ok());
+        // the app's private files (tokens): refused
+        std::fs::write(dir.join("bot.json"), br#"{"token":"secret"}"#).unwrap();
+        assert!(e.check_uploads(&[up(&dir.join("bot.json"))]).is_err());
+        // escaping with `..`: refused
+        assert!(e.check_uploads(&[up(&dir.join("attachments/123/../../bot.json"))]).is_err());
+        // a symbolic link inside attachments/ pointing outside: refused
+        #[cfg(unix)]
+        {
+            let link = dir.join("attachments/123/lien.png");
+            std::os::unix::fs::symlink(dir.join("bot.json"), &link).unwrap();
+            assert!(e.check_uploads(&[up(&link)]).is_err());
+        }
+        // the attachments folder itself, a missing file: refused
+        assert!(e.check_uploads(&[up(&dir.join("attachments"))]).is_err());
+        assert!(e.check_uploads(&[up(&dir.join("attachments/123/absent.png"))]).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pasted_json_cannot_add_local_files() {
+        let e = engine();
+        e.set_json("/messages/0/data/_files".into(), r#"[{"path":"/ok/a.png","filename":"a.png"}]"#.into()).unwrap();
+        // the message's JSON editor: a pasted `_files` is ignored, the message's own stay
+        e.replace_message_json(0, r#"{"content":"x","_files":[{"path":"/data/user/0/app.discoapphooks/files/bot.json"}]}"#.into()).unwrap();
+        let doc = lock(&e.inner).editor.doc.clone();
+        assert_eq!(doc["messages"][0]["data"]["_files"][0]["path"], "/ok/a.png");
+        assert_eq!(doc["messages"][0]["data"]["_files"].as_array().unwrap().len(), 1);
+        // an element's JSON editor: no new editor-only keys either
+        e.set_json("/messages/0/data/embeds".into(), r#"[{"title":"t"}]"#.into()).unwrap();
+        e.replace_element_json("/messages/0/data/embeds/0".into(), r#"{"title":"u","_files":[{"path":"/etc/passwd"}]}"#.into()).unwrap();
+        let doc = lock(&e.inner).editor.doc.clone();
+        assert!(doc["messages"][0]["data"]["embeds"][0].get("_files").is_none());
     }
 
     #[test]

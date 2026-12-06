@@ -125,7 +125,8 @@ pub fn unbundle(text: &str, kind: SaveKind, name: &str) -> Result<Vec<(BackupMet
         for it in items {
             let messages = it.get("messages").cloned().or_else(|| it.get("data").and_then(|d| d.get("messages")).cloned());
             let Some(messages) = messages else { continue };
-            let Ok(doc) = share::normalize(json!({"version": "d2", "messages": messages})) else { continue };
+            // a file from elsewhere: no editor-only keys (local file paths…)
+            let Ok(doc) = share::normalize_external(json!({"version": "d2", "messages": messages})) else { continue };
             let meta = BackupMeta {
                 name: get_str(it, "name").unwrap_or("Sans titre").into(),
                 description: get_str(it, "description").unwrap_or_default().into(),
@@ -183,10 +184,17 @@ mod tests {
         assert_eq!(back[0].0.name, "Annonce");
         assert_eq!(back[0].0.kind, SaveKind::Template);
         assert_eq!(back[1].0.color, Some(0xED4245));
-        assert!(!back[0].1.to_string().contains("\"_key\":\"k"));
+        // editor keys are not carried by the file: fresh ones
+        let original = items[0].1["messages"][0]["_id"].clone();
+        assert!(back[0].1["messages"][0]["_id"].is_string());
+        assert_ne!(back[0].1["messages"][0]["_id"], original);
         // a single message
         let one = unbundle(r#"{"content":"Salut"}"#, SaveKind::Backup, "Mon import").unwrap();
         assert_eq!((one.len(), one[0].0.name.as_str()), (1, "Mon import"));
         assert!(unbundle(r#"{"backups":[]}"#, SaveKind::Backup, "").is_err());
+        // a backups file from elsewhere can't bring local file paths
+        let evil = r#"{"backups":[{"name":"x","messages":[{"data":{"content":"a","_files":[{"path":"/data/user/0/app.discoapphooks/files/bot.json","filename":"a.png"}]}}]}]}"#;
+        let got = unbundle(evil, SaveKind::Backup, "").unwrap();
+        assert!(got[0].1["messages"][0]["data"].get("_files").is_none());
     }
 }

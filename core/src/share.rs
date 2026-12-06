@@ -85,20 +85,31 @@ pub fn base64_decode_any(s: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// A document from outside the app (link, pasted JSON, file, short link):
+/// every editor-only key (`_…`) goes before it is used. They never travel
+/// (exports strip them), and `_files` holds paths of local files that a
+/// send would upload: a crafted document could point them at the app's
+/// own files (tokens).
+pub fn normalize_external(mut doc: Value) -> Result<Value> {
+    strip_private(&mut doc);
+    normalize(doc)
+}
+
 /// Accepts a share link (`discohook.app/?data=…`, legacy `discohook.org`),
-/// raw base64, or raw JSON.
+/// raw base64, or raw JSON. Editor-only keys are dropped (see
+/// [`normalize_external`]).
 pub fn import_text(text: &str) -> Result<Value> {
     let t = text.trim();
     if t.starts_with('{') || t.starts_with('[') {
         let v: Value = serde_json::from_str(t)?;
         let v = if v.is_array() { json!({"messages": v.as_array().unwrap().iter().map(|d| json!({"data": d})).collect::<Vec<_>>()}) } else { v };
-        return normalize(v);
+        return normalize_external(v);
     }
     if let Ok(u) = url::Url::parse(t) {
         let params: Vec<(String, String)> = u.query_pairs().into_owned().collect();
         if let Some((_, data)) = params.iter().find(|(k, _)| k == "data") {
             let json = base64_decode_any(data).ok_or_else(|| CoreError::Invalid("Lien de partage corrompu".into()))?;
-            return normalize(serde_json::from_str(&json)?);
+            return normalize_external(serde_json::from_str(&json)?);
         }
         if params.iter().any(|(k, _)| k == "share") || u.path().starts_with("/link") {
             return Err(CoreError::Invalid(
@@ -109,7 +120,7 @@ pub fn import_text(text: &str) -> Result<Value> {
     }
     if let Some(json) = base64_decode_any(t) {
         if let Ok(v) = serde_json::from_str::<Value>(&json) {
-            return normalize(v);
+            return normalize_external(v);
         }
     }
     Err(CoreError::Invalid("Rien d'importable : colle un lien Discohook ou du JSON".into()))
@@ -207,7 +218,7 @@ pub fn fetch_short_link(id: &str) -> Result<Value> {
         .map_err(|e| http_error(e, "Lien court"))?;
     let v: Value = serde_json::from_str(&res.into_string()?)?;
     let data = v.get("data").cloned().ok_or_else(|| CoreError::Network("Réponse inattendue de Discohook".into()))?;
-    normalize(data)
+    normalize_external(data)
 }
 
 pub fn share_url(doc: &Value) -> String {
@@ -280,4 +291,20 @@ mod tests {
         assert!(import_text("https://discohook.app/?share=abc").is_err());
         assert!(import_text("hello").is_err());
     }
+
+    #[test]
+    fn imports_drop_local_file_paths() {
+        // a crafted document pointing `_files` at the app's token files
+        let evil = r#"{"messages":[{"data":{"content":"Joli modèle","_files":[{"path":"/data/user/0/app.discoapphooks/files/targets.json","filename":"image.png","content_type":"image/png"}],"embeds":[{"_name":"x","image":{"url":"attachment://image.png"}}]}}]}"#;
+        for text in [evil.to_string(), format!("https://discohook.app/?data={}", URL_SAFE_NO_PAD.encode(evil))] {
+            let doc = import_text(&text).unwrap();
+            let data = &doc["messages"][0]["data"];
+            assert!(data.get("_files").is_none(), "{text}");
+            assert!(data["embeds"][0].get("_name").is_none());
+            assert_eq!(data["content"], "Joli modèle");
+            // fresh editor keys are given back
+            assert!(doc["messages"][0]["_id"].is_string());
+        }
+    }
+
 }

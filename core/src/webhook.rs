@@ -120,6 +120,17 @@ pub(crate) enum Body<'a> {
     Form(&'a str),
 }
 
+/// A MIME type fit for a header (`type/subtype`, RFC 6838 characters),
+/// else `application/octet-stream`: it may come from an imported document,
+/// and a line break in it would add headers to the request.
+pub(crate) fn safe_content_type(ct: &str) -> &str {
+    let ok_char = |c: char| c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c);
+    match ct.split_once('/') {
+        Some((t, s)) if !t.is_empty() && !s.is_empty() && ct.len() <= 127 && t.chars().all(ok_char) && s.chars().all(ok_char) => ct,
+        _ => "application/octet-stream",
+    }
+}
+
 fn build_multipart(payload: &Value, files: &[UploadFile]) -> Result<(String, Vec<u8>)> {
     let boundary = format!("----DiscoAppHooks{}", random_key(24));
     let mut body = Vec::new();
@@ -138,7 +149,7 @@ fn build_multipart(payload: &Value, files: &[UploadFile]) -> Result<(String, Vec
         part(
             format!(
                 "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}",
-                f.field, name, f.content_type
+                f.field, name, safe_content_type(&f.content_type)
             ),
             &data,
         );
@@ -281,6 +292,16 @@ pub fn avatar_url(user_or_webhook_id: &str, avatar_hash: Option<&str>) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_type_cannot_add_headers() {
+        assert_eq!(safe_content_type("image/png"), "image/png");
+        assert_eq!(safe_content_type("application/vnd.ms-excel"), "application/vnd.ms-excel");
+        assert_eq!(safe_content_type("image/png\r\nX-Evil: 1"), "application/octet-stream");
+        assert_eq!(safe_content_type("text/plain; charset=utf-8"), "application/octet-stream");
+        assert_eq!(safe_content_type(""), "application/octet-stream");
+        assert_eq!(safe_content_type("noslash"), "application/octet-stream");
+    }
 
     #[test]
     fn webhook_urls() {
