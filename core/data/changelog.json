@@ -1,6 +1,28 @@
 {
   "versions": [
     {
+      "version": "beta-0.14",
+      "date": "2026-12-06",
+      "title": "Markdown fidèle à Discord, fichiers et @silent",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "fix", "text": "Listes : une liste numérotée qui suit une liste à puces devient bien une liste à part (« 1. 2. » au lieu de puces). Les puces suivent Discord selon le niveau : •, puis ◦, puis ▪, et les numéros sont alignés." },
+        { "kind": "feature", "text": "Blocs de code colorés selon le langage, avec les couleurs de Discord : js/ts, py, rust, java, kotlin, c/c++, c#, go, swift, php, ruby, lua, sh, sql, css, json, yaml, toml/ini, html/xml. Plus `diff` (lignes ajoutées en vert, retirées en rouge) et `ansi` (codes couleur, gras, souligné)." },
+        { "kind": "fix", "text": "Blocs de code : les longues lignes passent à la ligne comme sur Discord, au lieu de défiler sur le côté." },
+        { "kind": "visual", "text": "Code en ligne, mentions, horodatages et spoilers : fond aux coins arrondis, comme sur Discord." },
+        { "kind": "feature", "text": "Éditeur : les puces s'affichent en vraies puces (•, ◦, ▪), les blocs de code en vrais blocs (fond et bordure sur toute la largeur, couleurs du langage, codes ansi colorés), le code en ligne en pastille arrondie, et les citations avec leur barre." },
+        { "kind": "fix", "text": "Citations : plus de ligne vide en trop sous la dernière ligne citée." },
+        { "kind": "feature", "text": "Formats du wiki ajoutés : horodatages <t:…:s> et <t:…:S>, temps relatif <t:…:R> comme Discord (« il y a 3 jours », « dans 2 mois »), liens e-mail <nom@domaine> et téléphone <tel:…> / <+33 …>, mention de jeu <@$id> et <id:linked-roles:id>." },
+        { "kind": "fix", "text": "« # » seul sur sa ligne n'est plus un titre, et le code entre doubles backticks (`` `x` ``) retire ses espaces de marge, comme Discord." },
+        { "kind": "change", "text": "Les champs de texte longs grandissent avec leur contenu au lieu de défiler à l'intérieur : la page défile, comme sur Discord."  },
+        { "kind": "fix", "text": "Fichiers importés : chaque fichier a maintenant sa vignette dans la liste, et dans la zone d'import une fois réussi. L'image elle-même, la première image d'une vidéo, la première page d'un PDF, la pochette d'un audio, sinon l'icône de son type (archive, tableur, code, texte…) avec son extension." },
+        { "kind": "change", "text": "Embeds : l'import d'images (image, miniature, icônes de l'auteur et du pied de page) passe par le même volet que les conteneurs Components V2, à l'identique : zone animée, onglets, liste des fichiers du message. Un fichier déjà dans le message peut y être utilisé, et celui en place est coché. La galerie et le composant Fichier V2 l'utilisent aussi." },
+        { "kind": "feature", "text": "Embeds : le champ Titre a son sélecteur d'emoji, comme les autres champs." },
+        { "kind": "feature", "text": "Message silencieux : l'aperçu affiche l'indicateur de Discord (la cloche avec un « z ») juste après l'heure du message, avec son info-bulle. L'option montre la mention @silent et son icône." },
+        { "kind": "visual", "text": "Blocs de code diff : les lignes ajoutées passent dans un vrai vert, légèrement foncé." }
+      ]
+    },
+    {
       "version": "beta-0.13.1",
       "date": "2026-12-05",
       "title": "Mise à jour au bon endroit",

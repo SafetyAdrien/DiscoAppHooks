@@ -243,13 +243,12 @@ private fun GalleryEditor(vm: AppViewModel, p: String, c: JsonObject, data: Json
         }
     }
     val messageIndex = remember(p) { Regex("^/messages/(\\d+)/").find(p)?.groupValues?.get(1)?.toInt() }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (messageIndex != null) vm.importMedia(messageIndex, uris, "$p/items")
-    }
+    val actions = LocalRichActions.current
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (messageIndex != null) DButton(
-            "Importer", { pick.launch(arrayOf("image/*", "video/*")) }, icon = Icons.Rounded.PermMedia,
-            kind = BtnKind.SECONDARY, small = true, enabled = items.size < max,
+        // the same import sheet as everywhere (animated zone, file list…)
+        if (messageIndex != null && actions != null) DButton(
+            "Importer", { actions.openMediaImport(messageIndex, "$p/items", MediaSlot("La galerie", listOf("image/*", "video/*"), multiple = true)) },
+            icon = Icons.Rounded.PermMedia, kind = BtnKind.SECONDARY, small = true, enabled = items.size < max,
         )
         DButton(
             "Ajouter un lien · ${items.size}/$max", { vm.insertTemplate("$p/items", "gallery_item") }, icon = Icons.Rounded.Add,
@@ -263,14 +262,13 @@ private fun FileComponentEditor(vm: AppViewModel, p: String, c: JsonObject, data
     val names = data.arr("_files").mapNotNull { it.str("filename") } + data.arr("attachments").mapNotNull { it.str("filename") }
     val current = c.child("file")?.str("url")?.removePrefix("attachment://")
     val messageIndex = remember(p) { Regex("^/messages/(\\d+)/").find(p)?.groupValues?.get(1)?.toInt() }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null && messageIndex != null) vm.importMedia(messageIndex, listOf(uri), "$p/file/url")
-    }
+    val actions = LocalRichActions.current
     if (names.isNotEmpty()) {
         DSelect("Fichier joint", names.map { it to it }, current, { vm.setText("$p/file/url", "attachment://$it") }, placeholder = "Choisir un fichier du message")
     }
-    if (messageIndex != null) DButton(
-        if (names.isEmpty()) "Importer un fichier" else "Importer un autre fichier", { pick.launch("*/*") },
+    if (messageIndex != null && actions != null) DButton(
+        if (names.isEmpty()) "Importer un fichier" else "Importer un autre fichier",
+        { actions.openMediaImport(messageIndex, "$p/file/url", MediaSlot("Le composant Fichier", listOf("*/*"), multiple = false)) },
         icon = Icons.Rounded.PermMedia, kind = BtnKind.SECONDARY, small = true,
     )
     DSwitch("Spoiler", c.bool("spoiler") == true, { vm.setBool("$p/spoiler", it) })

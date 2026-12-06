@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -97,8 +98,13 @@ private val fileKinds = listOf(
 private sealed class DropState {
     data object Idle : DropState()
     data class Loading(val name: String) : DropState()
-    data class Success(val name: String, val detail: String) : DropState()
+    /** Imported: its thumbnail shows in the zone. */
+    data class Success(val name: String, val detail: String, val path: String, val mime: String) : DropState()
     data class Failed(val name: String, val detail: String) : DropState()
+}
+
+private fun mimeOk(mime: String, accept: List<String>) = accept.any { a ->
+    a == "*/*" || a == mime || (a.endsWith("/*") && mime.startsWith(a.removeSuffix("*")))
 }
 
 @Composable
@@ -107,15 +113,25 @@ fun ImportSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
     val target = field.rich ?: return
     val i = target.messageIndex
     val data = vm.messages.getOrNull(i)?.child("data") ?: EmptyObj
+    // a media slot (embed image, thumbnail, gallery, file…) or a writing field
+    val slot = target.media
+    val accept = slot?.accept ?: listOf("*/*")
+    // tabs of the types the slot takes ("Tous" = all of them)
+    val kinds = remember(accept) {
+        fun family(m: String) = m.substringBefore('/')
+        fileKinds.filter { k -> k.label == "Tous" || "*/*" in accept || (k.pick != "*/*" && accept.any { family(it) == family(k.pick) }) }
+    }
     var tab by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<DropState>(DropState.Idle) }
     val scope = rememberCoroutineScope()
     val success = Color(0xFF23A55A)
     val blurple = Color(0xFF5865F2)
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
+        val uris = if (slot != null && !slot.multiple) picked.take(1) else picked
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
+            val forSlot = mutableListOf<AppViewModel.ImportedFile>()
             for (uri in uris) {
                 state = DropState.Loading("Fichier")
                 val copied = runCatching { vm.copyIntoApp(uri) }
@@ -127,12 +143,17 @@ fun ImportSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
                 }
                 state = DropState.Loading(f.name)
                 delay(450) // let the measuring animation be seen
-                val files = vm.messages.getOrNull(i)?.child("data")?.let { it.arr("_files").size + it.arr("attachments").size } ?: 0
+                val files = (vm.messages.getOrNull(i)?.child("data")?.let { it.arr("_files").size + it.arr("attachments").size } ?: 0) + forSlot.size
                 val check = vm.uploadCheck(f.size, files)
-                if (check.ok) {
-                    state = DropState.Success(f.name, check.message)
+                if (check.ok && slot != null && !mimeOk(f.mime, accept)) {
+                    File(f.path).parentFile?.deleteRecursively()
+                    state = DropState.Failed(f.name, "Ce type de fichier ne va pas ici")
+                    delay(2600)
+                } else if (check.ok) {
+                    state = DropState.Success(f.name, check.message, f.path, f.mime)
                     delay(800)
-                    vm.attachFile(i, f, target.anchorPath)
+                    // a slot takes them all at once (one undo step, gallery order kept)
+                    if (slot != null) forSlot += f else vm.attachFile(i, f, target.anchorPath)
                     delay(600)
                 } else {
                     File(f.path).parentFile?.deleteRecursively()
@@ -140,16 +161,18 @@ fun ImportSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
                     delay(2600)
                 }
             }
+            if (forSlot.isNotEmpty()) vm.attachMediaFiles(i, forSlot, target.anchorPath)
             state = DropState.Idle
         }
     }
 
     SheetFrame(onDismiss) {
         Text("Fichiers du message ${i + 1}", style = MaterialTheme.typography.titleLarge)
+        if (slot != null) Hint("Pour : ${slot.label}", Modifier.padding(top = 2.dp))
         Spacer(Modifier.height(12.dp))
         // type tabs
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            fileKinds.forEachIndexed { k, kind ->
+            kinds.forEachIndexed { k, kind ->
                 val sel = k == tab
                 Row(
                     Modifier.clip(CircleShape).background(if (sel) dc.brand else dc.btnSecondary).clickable { tab = k }
@@ -164,12 +187,19 @@ fun ImportSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
         }
         Spacer(Modifier.height(14.dp))
         // imported files: below the tabs, above the import zone
-        val kind = fileKinds[tab]
-        val local = data.arr("_files").mapIndexed { idx, f -> idx to f }.filter { kind.matches(it.second.str("content_type") ?: "") }
-        val remote = data.arr("attachments").filter { kind.matches(it.str("content_type") ?: "") }
+        val kind = kinds[tab.coerceIn(0, kinds.lastIndex)]
+        fun shown(mime: String) = kind.matches(mime) && mimeOk(mime, accept)
+        val local = data.arr("_files").mapIndexed { idx, f -> idx to f }.filter { shown(it.second.str("content_type") ?: "") }
+        val remote = data.arr("attachments").filter { shown(it.str("content_type") ?: "") }
+        // a slot: a file already in the message can be used there (tick = in use)
+        val current = slot?.let { (data.at(target.anchorPath.removePrefix("/messages/$i/data")) as? kotlinx.serialization.json.JsonPrimitive)?.content }
+        val use: ((String) -> Unit)? = slot?.let { { name -> vm.useAttachment(target.anchorPath, name); onDismiss() } }
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(remote, key = { "r" + (it.str("id") ?: it.hashCode()) }) { f ->
-                FileItem(f, File(""), remoteUrl = f.str("url"), sub = "Déjà sur Discord", onSpoiler = null, onRemove = null)
+                FileItem(
+                    f, File(""), remoteUrl = f.str("url"), sub = "Déjà sur Discord", onSpoiler = null, onRemove = null,
+                    onUse = use?.let { u -> { u(f.str("filename") ?: "") } }, inUse = current == "attachment://${f.str("filename")}",
+                )
             }
             items(local, key = { it.second.key }) { (idx, f) ->
                 val p = "/messages/$i/data/_files/$idx"
@@ -177,6 +207,7 @@ fun ImportSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
                     f, File(f.str("path") ?: ""), remoteUrl = null, sub = "attachment://${f.str("filename")}",
                     onSpoiler = { vm.setBool("$p/spoiler", it) },
                     onRemove = { vm.remove(p) },
+                    onUse = use?.let { u -> { u(f.str("filename") ?: "") } }, inUse = current == "attachment://${f.str("filename")}",
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -230,7 +261,9 @@ fun ImportSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
                         ),
                     )
                 }
-                .clickable(enabled = !busy) { picker.launch(kind.pick) }
+                .clickable(enabled = !busy) {
+                    picker.launch(if (kind.label == "Tous") accept.toTypedArray() else arrayOf(kind.pick))
+                }
                 .padding(20.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -251,8 +284,16 @@ fun ImportSheet(vm: AppViewModel, field: ActiveField, onDismiss: () -> Unit) {
                             Hint("Calcul de la taille réelle…")
                         }
                         is DropState.Success -> {
-                            Icon(Icons.Rounded.CheckCircle, null, tint = success, modifier = Modifier.size(40.dp))
-                            Spacer(Modifier.height(8.dp))
+                            // its thumbnail, with the green tick on its corner
+                            Box {
+                                FileThumb(st.mime, st.name, File(st.path), null, Modifier.size(56.dp))
+                                Icon(
+                                    Icons.Rounded.CheckCircle, null, tint = success,
+                                    modifier = Modifier.align(Alignment.BottomEnd).offset(x = 6.dp, y = 6.dp).size(22.dp)
+                                        .clip(CircleShape).background(dc.solid(dc.bgSecondaryAlt)),
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
                             Text(st.name, color = dc.header, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Hint(st.detail, color = success)
                         }
@@ -314,27 +355,18 @@ internal fun FileItem(
     onSpoiler: ((Boolean) -> Unit)?,
     onRemove: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** Import sheet of a media slot: use this file there. */
+    onUse: (() -> Unit)? = null,
+    inUse: Boolean = false,
 ) {
     val dc = Dc.c
     val mime = f.str("content_type") ?: ""
     Row(
-        modifier.fillMaxWidth().clip(Shapes.md).background(dc.bgSecondary).padding(8.dp),
+        modifier.fillMaxWidth().clip(Shapes.md).background(dc.bgSecondary)
+            .then(if (inUse) Modifier.border(1.5.dp, dc.brand, Shapes.md) else Modifier).padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(48.dp).clip(Shapes.sm).background(dc.bgTertiary), contentAlignment = Alignment.Center) {
-            if (mime.startsWith("image/")) {
-                AsyncImage(remoteUrl ?: file, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Icon(
-                    when {
-                        mime.startsWith("video/") -> Icons.Rounded.Movie
-                        mime.startsWith("audio/") -> Icons.Rounded.MusicNote
-                        else -> Icons.AutoMirrored.Rounded.InsertDriveFile
-                    },
-                    null, tint = dc.brand,
-                )
-            }
-        }
+        FileThumb(mime, f.str("filename") ?: "", file, remoteUrl, Modifier.size(48.dp))
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(f.str("filename") ?: "fichier", color = dc.header, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -345,7 +377,122 @@ internal fun FileItem(
             IconAction(if (on) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (on) "Retirer le spoiler" else "Mettre en spoiler", { onSpoiler(!on) },
                 tint = if (on) dc.brand else dc.interactive, size = 36.dp)
         }
+        if (onUse != null) {
+            IconAction(
+                if (inUse) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline, if (inUse) "Utilisé ici" else "Utiliser ici", onUse,
+                tint = if (inUse) dc.brand else dc.interactive, size = 36.dp,
+            )
+        }
         if (onRemove != null) IconAction(Icons.Rounded.Close, "Retirer", onRemove, tint = dc.danger, size = 36.dp)
+    }
+}
+
+// ── thumbnails ──────────────────────────────────────────────────────────
+
+/** Thumbnails already made (video frames, PDF pages, album covers), by file. */
+private val thumbCache = android.util.LruCache<String, android.graphics.Bitmap>(48)
+
+/** A frame / first page / cover of a local file, about [px] wide (null: none). */
+private fun makeThumbnail(file: File, mime: String, px: Int = 256): android.graphics.Bitmap? {
+    if (!file.isFile) return null
+    val key = "${file.path}:${file.lastModified()}"
+    thumbCache.get(key)?.let { return it }
+    val bmp = runCatching {
+        when {
+            mime.startsWith("video/") || mime.startsWith("audio/") -> {
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(file.path)
+                    if (mime.startsWith("video/")) r.getFrameAtTime(0)
+                    else r.embeddedPicture?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+                } finally {
+                    runCatching { r.release() }
+                }
+            }
+            mime == "application/pdf" || file.name.endsWith(".pdf", ignoreCase = true) -> {
+                android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                    android.graphics.pdf.PdfRenderer(fd).use { pdf ->
+                        pdf.openPage(0).use { page ->
+                            val h = (px * page.height / page.width.toFloat()).toInt().coerceAtLeast(1)
+                            android.graphics.Bitmap.createBitmap(px, h, android.graphics.Bitmap.Config.ARGB_8888).also {
+                                it.eraseColor(android.graphics.Color.WHITE)
+                                page.render(it, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            }
+                        }
+                    }
+                }
+            }
+            else -> null
+        }
+    }.getOrNull()?.let { b ->
+        if (b.width <= px) b else android.graphics.Bitmap.createScaledBitmap(b, px, (px * b.height / b.width.toFloat()).toInt().coerceAtLeast(1), true)
+    }
+    if (bmp != null) thumbCache.put(key, bmp)
+    return bmp
+}
+
+/** Discord-like default icon of a file type: (icon, colour). */
+private fun fileTypeIcon(mime: String, name: String): Pair<ImageVector, Color> {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when {
+        mime.startsWith("image/") -> Icons.Rounded.Image to Color(0xFF1ABC9C)
+        mime.startsWith("video/") -> Icons.Rounded.Movie to Color(0xFF5865F2)
+        mime.startsWith("audio/") -> Icons.Rounded.MusicNote to Color(0xFFEB459E)
+        mime == "application/pdf" || ext == "pdf" -> Icons.Rounded.PictureAsPdf to Color(0xFFED4245)
+        ext in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst") || mime.contains("zip") || mime.contains("compressed") ->
+            Icons.Rounded.FolderZip to Color(0xFFF0B232)
+        ext in setOf("xls", "xlsx", "csv", "ods", "tsv") || mime.contains("sheet") -> Icons.Rounded.TableChart to Color(0xFF23A55A)
+        ext in setOf("ppt", "pptx", "odp", "key") || mime.contains("presentation") -> Icons.Rounded.Slideshow to Color(0xFFE67E22)
+        ext in setOf("apk", "aab") -> Icons.Rounded.Android to Color(0xFF3DDC84)
+        ext in setOf("js", "ts", "py", "rs", "kt", "java", "c", "cpp", "h", "cs", "go", "rb", "php", "lua", "sh", "json", "xml", "html", "css", "yml", "yaml", "toml", "sql") ->
+            Icons.Rounded.Code to Color(0xFF5865F2)
+        mime.startsWith("text/") || ext in setOf("txt", "md", "doc", "docx", "rtf", "odt", "log") || mime.contains("document") ->
+            Icons.Rounded.Description to Color(0xFF3498DB)
+        else -> Icons.AutoMirrored.Rounded.InsertDriveFile to Color(0xFF949BA4)
+    }
+}
+
+/**
+ * A file's thumbnail: the image itself, a video's first frame, a PDF's first
+ * page, an album cover… or the default icon of its type, with its extension.
+ */
+@Composable
+internal fun FileThumb(mime: String, name: String, file: File?, remoteUrl: String?, modifier: Modifier) {
+    val dc = Dc.c
+    val local = file?.takeIf { it.path.isNotEmpty() }
+    var made by remember(local?.path, mime) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var imageFailed by remember(local?.path, remoteUrl) { mutableStateOf(false) }
+    val isImage = mime.startsWith("image/")
+    if (!isImage && local != null) {
+        LaunchedEffect(local.path, mime) {
+            made = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { makeThumbnail(local, mime) }
+        }
+    }
+    Box(modifier.clip(Shapes.sm).background(dc.bgTertiary), contentAlignment = Alignment.Center) {
+        val (icon, tint) = fileTypeIcon(mime, name)
+        val showIcon = (isImage && imageFailed) || (!isImage && made == null) || (isImage && remoteUrl == null && local == null)
+        if (showIcon) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
+                val ext = name.substringAfterLast('.', "").uppercase().take(4)
+                if (ext.isNotEmpty() && !isImage) Text(ext, color = tint, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
+        if (isImage && !imageFailed && (remoteUrl != null || local != null)) {
+            AsyncImage(
+                remoteUrl ?: local, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                onError = { imageFailed = true },
+            )
+        }
+        made?.let {
+            androidx.compose.foundation.Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        // a video: the play mark over its frame
+        if (mime.startsWith("video/") && made != null) {
+            Box(Modifier.size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+        }
     }
 }
 

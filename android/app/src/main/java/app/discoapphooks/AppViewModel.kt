@@ -442,32 +442,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * them at [target] (embed image → gallery for several, thumbnail, icon,
      * media gallery list, file component). One undo step.
      */
-    fun importMedia(messageIndex: Int, uris: List<Uri>, target: String) {
-        if (uris.isEmpty()) return
-        viewModelScope.launch {
-            val picked = mutableListOf<ImportedFile>()
-            for (uri in uris) {
-                val copied = runCatching { copyIntoApp(uri) }
-                val f = copied.getOrNull()
-                if (f == null) { toast("Lecture impossible : ${copied.exceptionOrNull()?.message}"); continue }
-                val check = uploadCheck(f.size, 0)
-                if (check.ok) picked += f else { File(f.path).parentFile?.deleteRecursively(); toast("${f.name} : ${check.message}") }
-            }
-            if (picked.isEmpty()) return@launch
-            val before = messages.getOrNull(messageIndex)?.child("data")?.arr("_files")?.size ?: 0
-            val ok = edit {
-                attachMedia(
-                    messageIndex.toUInt(),
-                    picked.map { uniffi.discohook_core.MediaFile(it.path, it.name, it.mime, it.size.toULong()) },
-                    target,
-                )
-            }
-            val used = if (ok) (messages.getOrNull(messageIndex)?.child("data")?.arr("_files")?.size ?: 0) - before else 0
-            // copies that didn't fit (gallery full, 10 files max…)
-            picked.drop(used.coerceAtLeast(0)).forEach { File(it.path).parentFile?.deleteRecursively() }
-            if (ok && used < picked.size) toast("$used sur ${picked.size} ajouté(s) : plus de place ici")
-            else if (ok && used > 1) toast("$used médias ajoutés")
+    /**
+     * Files imported in the sheet of a media slot, put at [target] (embed
+     * image → gallery for several, thumbnail, icon, gallery list, file
+     * component). One undo step; what doesn't fit is dropped.
+     */
+    fun attachMediaFiles(messageIndex: Int, picked: List<ImportedFile>, target: String) {
+        if (picked.isEmpty()) return
+        val before = messages.getOrNull(messageIndex)?.child("data")?.arr("_files")?.size ?: 0
+        val ok = edit {
+            attachMedia(
+                messageIndex.toUInt(),
+                picked.map { uniffi.discohook_core.MediaFile(it.path, it.name, it.mime, it.size.toULong()) },
+                target,
+            )
         }
+        val used = if (ok) (messages.getOrNull(messageIndex)?.child("data")?.arr("_files")?.size ?: 0) - before else 0
+        // copies that didn't fit (gallery full, 10 files max…)
+        picked.drop(used.coerceAtLeast(0)).forEach { File(it.path).parentFile?.deleteRecursively() }
+        if (ok && used < picked.size) toast("$used sur ${picked.size} ajouté(s) : plus de place ici")
+    }
+
+    /** A file already in the message, used in a media slot. */
+    fun useAttachment(target: String, filename: String) {
+        val url = "attachment://$filename"
+        if (target.endsWith("/items")) insertJson(target, """{"media":{"url":${quote(url)}}}""") else setText(target, url)
     }
 
     fun reorder(arrayPath: String, keys: List<String>) = edit { reorder(arrayPath, keys) }

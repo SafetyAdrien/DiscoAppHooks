@@ -13,6 +13,8 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import kotlinx.coroutines.launch
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -166,11 +168,17 @@ fun MessagePreview(
             ForumPostHeader(threadName, ids.mapNotNull { id -> known.firstOrNull { it.id == id } }, scale)
         }
         val compact = display == MessageDisplay.COMPACT
+        // @silent: Discord's bell-with-a-z, right after the time
+        val silent = ((data.long("flags") ?: 0L) and app.discoapphooks.Flags.SUPPRESS_NOTIFICATIONS) != 0L
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = if (showHeader && !compact) 14.dp else 2.dp),
         ) {
             if (!compact) {
-                if (showHeader) Avatar(avatar, 40.dp) else Spacer(Modifier.width(40.dp))
+                if (showHeader) Avatar(avatar, 40.dp)
+                else Box(Modifier.width(40.dp).padding(top = 3.dp), contentAlignment = Alignment.TopCenter) {
+                    // no header (same author just above): in the gutter, where Discord shows the time
+                    if (silent) SilentIndicator(scale)
+                }
                 Spacer(Modifier.width(14.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -181,6 +189,7 @@ fun MessagePreview(
                                 DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(renderTime)),
                                 color = dc.muted, fontSize = (11 * scale).sp,
                             )
+                            if (silent) { Spacer(Modifier.width(3.dp)); SilentIndicator(scale) }
                             Spacer(Modifier.width(6.dp))
                             if (compactAvatars) {
                                 Avatar(avatar, 16.dp); Spacer(Modifier.width(4.dp))
@@ -195,6 +204,7 @@ fun MessagePreview(
                         if (!compact) {
                             Spacer(Modifier.width(6.dp))
                             Text(timeLabel(renderTime), color = dc.muted, fontSize = (12 * scale).sp, maxLines = 1)
+                            if (silent) { Spacer(Modifier.width(4.dp)); SilentIndicator(scale) }
                         }
                     }
                 }
@@ -220,6 +230,35 @@ fun MessagePreview(
                 }
             }
         }
+    }
+}
+
+/**
+ * Discord's indicator of a message sent with @silent: a small bell with a
+ * "z", muted, right after the time. Touch: its tooltip, like the hover on
+ * Discord.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun SilentIndicator(scale: Float) {
+    val dc = Dc.c
+    val tip = androidx.compose.material3.rememberTooltipState()
+    val scope = rememberCoroutineScope()
+    androidx.compose.material3.TooltipBox(
+        positionProvider = androidx.compose.material3.TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = {
+            PlainTooltip(containerColor = dc.solid(dc.bgFloating), contentColor = dc.header) {
+                Text("Message silencieux : envoyé sans notification", color = dc.header, fontSize = 13.sp)
+            }
+        },
+        state = tip,
+    ) {
+        Icon(
+            Icons.Rounded.NotificationsPaused, "Message silencieux", tint = dc.muted,
+            modifier = Modifier.size((14 * scale).dp).clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null,
+            ) { scope.launch { tip.show() } },
+        )
     }
 }
 

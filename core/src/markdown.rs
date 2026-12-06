@@ -62,7 +62,7 @@ re!(AT_BLOCK_START, r"^$|\n *$");
 
 // ── block rules ──────────────────────────────────────────────────────────
 
-re!(HEADING, r"^ *(#{1,3})\s+((?!#+)[^\n]+?)#*\s*(?:\n|$)");
+re!(HEADING, r"^ *(#{1,3})[ \t]+((?!#+)[^\n]+?)#*[ \t]*(?:\n|$)");
 fn heading(src: &str, st: &mut State, f: Features) -> Capture {
     if !AT_LINE_START.is_match(&st.completed).unwrap_or(false) {
         return None;
@@ -102,7 +102,8 @@ fn block_quote(src: &str, st: &mut State, f: Features) -> Capture {
     let whole = group(&c, 0)?;
     let inner = match group(&c, 1) {
         Some(rest) => rest.to_string(),
-        None => QUOTE_PREFIX.replace_all(whole, "").into_owned(),
+        // the newline ending the last quoted line is not part of the quote
+        None => QUOTE_PREFIX.replace_all(whole.strip_suffix('\n').unwrap_or(whole), "").into_owned(),
     };
     st.in_quote = true;
     let content = parse_inner(&inner, st, f);
@@ -120,9 +121,9 @@ fn list(src: &str, st: &mut State, f: Features) -> Capture {
         return None;
     }
     let c = caps(&LIST, src)?;
-    let whole = group(&c, 0)?;
     let bullet = group(&c, 2)?;
     let ordered = bullet.len() > 1;
+    let whole = same_kind_part(group(&c, 0)?, group(&c, 1)?.len(), ordered);
     let start: u64 = bullet.trim_end_matches('.').parse::<u64>().unwrap_or(1).clamp(1, 1_000_000_000);
 
     let body = LIST_TRAILING_BLANKS.replace(whole, "\n").into_owned();
@@ -158,6 +159,26 @@ fn list(src: &str, st: &mut State, f: Features) -> Capture {
         whole.len(),
         json!({"t":"list","ordered":ordered,"start":start,"depth":st.list_depth + 1,"items":items}),
     ))
+}
+
+/// The list stops where an item of the other kind (numbered / bulleted)
+/// starts at the same indentation: Discord shows two lists.
+fn same_kind_part(whole: &str, indent: usize, ordered: bool) -> &str {
+    let mut at = whole.find('\n').map(|n| n + 1).unwrap_or(whole.len());
+    while at < whole.len() {
+        let line = &whole[at..];
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        if spaces == indent {
+            if let Some(m) = LIST_BULLET.find(line).ok().flatten() {
+                let other = m.as_str().trim().len() > 1;
+                if other != ordered {
+                    return &whole[..at];
+                }
+            }
+        }
+        at += line.find('\n').map(|n| n + 1).unwrap_or(line.len());
+    }
+    whole
 }
 
 re!(PARAGRAPH, r"^((?:[^\n]|\n(?! *\n))+)(?:\n *)+\n");
@@ -267,7 +288,20 @@ fn spoiler(src: &str, st: &mut State, f: Features) -> Capture {
 re!(INLINE_CODE, r"(?s)^(`+)(.*?[^`])\1(?!`)");
 fn inline_code(src: &str, _: &mut State, _: Features) -> Capture {
     let c = caps(&INLINE_CODE, src)?;
-    Some((c.get(0)?.end(), json!({"t":"code","v":group(&c,2)?})))
+    Some((c.get(0)?.end(), json!({"t":"code","v":code_padding(group(&c,2)?)})))
+}
+
+/// ``` `` `x` `` ``` shows `` `x` ``: a space next to the backticks only
+/// makes room for a backtick inside (same rule as Discord).
+fn code_padding(v: &str) -> &str {
+    let mut v = v;
+    if v.starts_with(' ') && v.trim_start().starts_with('`') {
+        v = &v[1..];
+    }
+    if v.ends_with(' ') && v.trim_end().ends_with('`') {
+        v = &v[..v.len() - 1];
+    }
+    v
 }
 
 re!(BREAK, r"^ {2,}\n");
@@ -276,7 +310,7 @@ fn line_break(src: &str, _: &mut State, _: Features) -> Capture {
     Some((m.end(), json!({"t":"br"})))
 }
 
-re!(TIMESTAMP, r"^<t:(-?\d+)(?::([DFRTdft]))?>");
+re!(TIMESTAMP, r"^<t:(-?\d+)(?::([DFRSTdfst]))?>");
 fn timestamp(src: &str, _: &mut State, _: Features) -> Capture {
     let c = caps(&TIMESTAMP, src)?;
     let ts: i64 = group(&c, 1)?.parse().ok()?;
@@ -293,10 +327,43 @@ fn global_mention(src: &str, _: &mut State, _: Features) -> Capture {
     Some((m.end(), json!({"t":"mention","kind":&m.as_str()[1..]})))
 }
 
-re!(GUILD_SECTION, r"^<id:(guide|browse|customize|linked-roles)>");
+re!(GUILD_SECTION, r"^<id:(guide|browse|customize|linked-roles)(?::(\d+))?>");
 fn guild_section(src: &str, _: &mut State, _: Features) -> Capture {
     let c = caps(&GUILD_SECTION, src)?;
-    Some((c.get(0)?.end(), json!({"t":"mention","kind":group(&c,1)?})))
+    let kind = group(&c, 1)?;
+    // only linked roles take an id (a given role's menu)
+    if group(&c, 2).is_some() && kind != "linked-roles" {
+        return None;
+    }
+    Some((c.get(0)?.end(), json!({"t":"mention","kind":kind})))
+}
+
+// `<@$id>`: a game.
+re!(GAME_MENTION, r"^<@\$(\d+)>");
+fn game_mention(src: &str, _: &mut State, _: Features) -> Capture {
+    id_mention(&GAME_MENTION, "game", src)
+}
+
+// `<hello@dfr.gg>` / `<mailto:…>`: an e-mail link, shown as the address.
+re!(EMAIL_LINK, r"^<(mailto:)?([^\s@<>:]+@[^\s@<>?]+\.[^\s@<>?]+)(\?[^\s<>]*)?>");
+fn email_link(src: &str, _: &mut State, _: Features) -> Capture {
+    let c = caps(&EMAIL_LINK, src)?;
+    let addr = group(&c, 2)?;
+    let url = format!("mailto:{addr}{}", group(&c, 3).unwrap_or(""));
+    Some((c.get(0)?.end(), json!({"t":"link","url":url,"c":[{"t":"text","v":addr}]})))
+}
+
+// `<+33 1 23 45 67 89>`, `<tel:…>`, `<sms:…>`: a phone link, shown as the number.
+re!(PHONE_LINK, r"^<(tel:|sms:)?(\+?[\d][\d ().-]{4,}\d)>");
+fn phone_link(src: &str, _: &mut State, _: Features) -> Capture {
+    let c = caps(&PHONE_LINK, src)?;
+    let shown = group(&c, 2)?;
+    if group(&c, 1).is_none() && !shown.starts_with('+') {
+        return None; // a bare number needs + (or tel: / sms:)
+    }
+    let scheme = group(&c, 1).unwrap_or("tel:");
+    let digits: String = shown.chars().filter(|ch| ch.is_ascii_digit() || *ch == '+').collect();
+    Some((c.get(0)?.end(), json!({"t":"link","url":format!("{scheme}{digits}"),"c":[{"t":"text","v":shown}]})))
 }
 
 fn id_mention(re: &Regex, kind: &str, src: &str) -> Capture {
@@ -348,13 +415,13 @@ fn text(src: &str, _: &mut State, _: Features) -> Capture {
 }
 
 const FULL_RULES: &[Rule] = &[
-    heading, footing, code_block, inline_code, block_quote, list, paragraph, escape, angle_link, auto_link,
-    masked_link, emphasis, strong, underline, strike, line_break, spoiler, timestamp, global_mention,
-    guild_section, channel_mention, member_mention, role_mention, command_mention, custom_emoji, text,
+    heading, footing, code_block, inline_code, block_quote, list, paragraph, escape, angle_link, email_link, phone_link,
+    auto_link, masked_link, emphasis, strong, underline, strike, line_break, spoiler, timestamp, global_mention,
+    guild_section, channel_mention, member_mention, role_mention, game_mention, command_mention, custom_emoji, text,
 ];
 
 const TITLE_RULES: &[Rule] = &[
-    inline_code, paragraph, escape, angle_link, auto_link, emphasis, strong, underline, strike, line_break,
+    inline_code, paragraph, escape, angle_link, email_link, phone_link, auto_link, emphasis, strong, underline, strike, line_break,
     spoiler, timestamp, channel_mention, custom_emoji, text,
 ];
 
@@ -515,6 +582,19 @@ impl Hl<'_> {
                 let body = c.get(2).map_or(pos + 3, |g| pos + g.start());
                 self.push(pos, body, "mk"); // ``` and the language
                 self.push(pos + m.end() - 3, pos + m.end(), "mk");
+                // the code's own colours, as in the preview
+                if let (Some(lang), Some(code)) = (c.get(1), c.get(2)) {
+                    let at = pos + code.start();
+                    if lang.as_str().eq_ignore_ascii_case("ansi") {
+                        for (s, e, k) in crate::codehl::ansi_raw(code.as_str()) {
+                            self.push(at + s, at + e, k);
+                        }
+                    } else {
+                        for (s, e, k) in crate::codehl::highlight_bytes(code.as_str(), lang.as_str()) {
+                            self.push(at + s, at + e, token_kind(k));
+                        }
+                    }
+                }
                 return m.end();
             }
         }
@@ -534,6 +614,16 @@ impl Hl<'_> {
                 let n = c.get(0).unwrap().end();
                 self.push(pos, pos + n, "link");
                 return n;
+            }
+        }
+        for re in [&*EMAIL_LINK, &*PHONE_LINK] {
+            if let Some(c) = caps(re, src) {
+                let ok = !std::ptr::eq(re, &*PHONE_LINK) || c.get(1).is_some() || group(&c, 2).is_some_and(|n| n.starts_with('+'));
+                if ok {
+                    let n = c.get(0).unwrap().end();
+                    self.push(pos, pos + n, "link");
+                    return n;
+                }
             }
         }
         if let Some(url) = auto_link_capture(src) {
@@ -577,7 +667,7 @@ impl Hl<'_> {
             }
         }
         let mentions: &[&Regex] = if full {
-            &[&GLOBAL_MENTION, &GUILD_SECTION, &CHANNEL_MENTION, &MEMBER_MENTION, &ROLE_MENTION, &COMMAND_MENTION]
+            &[&GLOBAL_MENTION, &GUILD_SECTION, &CHANNEL_MENTION, &MEMBER_MENTION, &ROLE_MENTION, &GAME_MENTION, &COMMAND_MENTION]
         } else {
             &[&CHANNEL_MENTION]
         };
@@ -592,6 +682,26 @@ impl Hl<'_> {
         // plain text (same run splitting as the parser)
         text(src, &mut State { completed: String::new(), in_quote: false, list_depth: 0, parse_paragraphs: false }, self.f)
             .map_or(1, |(n, _)| n)
+    }
+}
+
+fn token_kind(k: &str) -> &'static str {
+    match k {
+        "keyword" => "tk-keyword",
+        "string" => "tk-string",
+        "number" => "tk-number",
+        "comment" => "tk-comment",
+        "literal" => "tk-literal",
+        "built_in" => "tk-built_in",
+        "title" => "tk-title",
+        "type" => "tk-type",
+        "attr" => "tk-attr",
+        "variable" => "tk-variable",
+        "tag" => "tk-tag",
+        "meta" => "tk-meta",
+        "addition" => "tk-addition",
+        "deletion" => "tk-deletion",
+        _ => "tk-section",
     }
 }
 
@@ -729,6 +839,63 @@ mod tests {
     }
 
     #[test]
+    fn discord_edge_cases() {
+        // bulleted then numbered: two lists
+        let v = p("- a\n- b\n1. c\n2. d\nfin");
+        assert_eq!((v[0]["t"].as_str(), v[0]["ordered"].as_bool()), (Some("list"), Some(false)));
+        assert_eq!(v[0]["items"].as_array().unwrap().len(), 2);
+        assert_eq!((v[1]["t"].as_str(), v[1]["ordered"].as_bool()), (Some("list"), Some(true)));
+        assert_eq!(v[1]["items"][1][0]["v"], "d");
+        // nested numbered list under a bullet stays nested
+        let v = p("- a\n  1. x\n- b");
+        assert_eq!(v[0]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(v[0]["items"][0][1]["ordered"], true);
+        // a quote has no trailing empty line
+        let v = p("> cité\n> encore\nnormal");
+        assert_eq!(v[0]["c"][0]["v"], "cité\nencore");
+        // `#` alone on its line is not a heading
+        assert_eq!(p("#\ntexte")[0]["t"], "text");
+        // double backticks: the padding spaces go
+        assert_eq!(p("`` `x` ``")[0]["v"], "`x`");
+        assert_eq!(p("`` a ``")[0]["v"], " a ");
+    }
+
+    #[test]
+    fn wiki_formats() {
+        // https://dfr.gg/wiki/interface/salons-textuels/markdown
+        let v = p("<t:0:s> <t:0:S> <t:0>");
+        let f: Vec<_> = v.as_array().unwrap().iter().filter(|n| n["t"] == "time").map(|n| n["f"].as_str().unwrap().to_string()).collect();
+        assert_eq!(f, ["s", "S", "f"]);
+        let v = p("<hello@dfr.gg> <mailto:hello@dfr.gg?subject=Sujet> <+33 (0)1 23 45 67 89> <tel:01 23 45 67 89> <sms:+33(0)123456789>");
+        let links: Vec<_> = v.as_array().unwrap().iter().filter(|n| n["t"] == "link").collect();
+        assert_eq!(links.len(), 5);
+        assert_eq!(links[0]["url"], "mailto:hello@dfr.gg");
+        assert_eq!(links[0]["c"][0]["v"], "hello@dfr.gg");
+        assert_eq!(links[1]["url"], "mailto:hello@dfr.gg?subject=Sujet");
+        assert_eq!(links[2]["url"], "tel:+330123456789");
+        assert_eq!(links[3]["url"], "tel:0123456789");
+        assert_eq!(links[4]["url"], "sms:+330123456789");
+        // a bare number without + is not a link
+        assert_eq!(p("<0123456>")[0]["t"], "text");
+        let v = p("<id:linked-roles:123> <@$1410791091501928458> <id:guide:1>");
+        let m: Vec<_> = v.as_array().unwrap().iter().filter(|n| n["t"] == "mention").map(|n| n["kind"].as_str().unwrap().to_string()).collect();
+        assert_eq!(m, ["linked-roles", "game"]);
+        // masked link with a tooltip and an <url>
+        let v = p("[Anciennement discord.fr](<https://dfr.gg> 'DFR')");
+        assert_eq!(v[0]["t"], "link");
+        assert_eq!(v[0]["title"], "DFR");
+    }
+
+    #[test]
+    fn code_blocks_are_coloured_in_inputs() {
+        let h = hl("```js\nconst a = 1;\n```", Features::Full);
+        assert!(h.contains(&(6, 11, "tk-keyword".into())));
+        assert!(h.contains(&(16, 17, "tk-number".into())));
+        // no language: no colours
+        assert!(!hl("```\nconst a\n```", Features::Full).iter().any(|(_, _, k)| k.starts_with("tk-")));
+    }
+
+    #[test]
     fn lists() {
         let v = p("- one\n- two\n  - nested\nafter");
         assert_eq!(v[0]["t"], "list");
@@ -775,3 +942,4 @@ mod tests {
         assert!(!is_jumbo(&parse("hi 👋", Features::Full)));
     }
 }
+

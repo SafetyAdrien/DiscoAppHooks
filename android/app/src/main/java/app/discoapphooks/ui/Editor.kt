@@ -937,16 +937,28 @@ private fun OptionsBox(vm: AppViewModel, index: Int, key: String, d: String, dat
     val am = data.child("allowed_mentions")
     DBox("$key-options", "Options") {
         if (!v2) {
-            DSwitch("Masquer les aperçus de liens", flags and Flags.SUPPRESS_EMBEDS != 0L, { vm.setFlag(index, Flags.SUPPRESS_EMBEDS, it) })
+            DSwitch("Masquer les aperçus de liens", flags and Flags.SUPPRESS_EMBEDS != 0L, { vm.setFlag(index, Flags.SUPPRESS_EMBEDS, it) }, icon = Icons.Rounded.LinkOff)
         }
+        // Discord's @silent: the bell-with-a-z it shows next to the time, and the mention itself
         DSwitch(
             "Message silencieux", flags and Flags.SUPPRESS_NOTIFICATIONS != 0L, { vm.setFlag(index, Flags.SUPPRESS_NOTIFICATIONS, it) },
-            subtitle = "@silent : pas de notification push",
+            icon = Icons.Rounded.NotificationsPaused,
+            subtitleContent = {
+                val dc = Dc.c
+                Text(
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append("\u200A@silent\u200A")
+                        addStyle(androidx.compose.ui.text.SpanStyle(color = dc.mentionText, background = dc.mentionBg, fontWeight = FontWeight.Medium), 0, length)
+                        append(" : ni notification push, ni de bureau")
+                    },
+                    color = dc.muted, fontSize = 13.sp,
+                )
+            },
         )
         DSwitch(
             "Restreindre les mentions", am != null,
             { on -> if (on) vm.setJson("$d/allowed_mentions", """{"parse":[]}""") else vm.remove("$d/allowed_mentions") },
-            subtitle = "Choisis qui peut être notifié par ce message",
+            subtitle = "Choisis qui peut être notifié par ce message", icon = Icons.Rounded.AlternateEmail,
         )
         if (am != null) {
             val parse = (am["parse"] as? JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }.orEmpty()
@@ -996,7 +1008,7 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
             MediaUrlField(vm, "$p/author/icon_url", a?.str("icon_url"), "URL de l'icône", data)
         }
         DBox("${e.key}-body", "Corps", issuePath = "$p/title") {
-            PathField(vm, "$p/title", e.str("title"), "Titre", maxLength = vm.limits.embedTitle.toInt(), markdown = MdLevel.TITLE)
+            PathField(vm, "$p/title", e.str("title"), "Titre", maxLength = vm.limits.embedTitle.toInt(), markdown = MdLevel.TITLE, emojiTool = true)
             PathField(vm, "$p/url", e.str("url"), "URL du titre", keyboardType = KeyboardType.Uri, placeholder = "https://…")
             PathField(
                 vm, "$p/description", e.str("description"), "Description", singleLine = false, minLines = 3,
@@ -1045,41 +1057,45 @@ private fun EmbedEditor(vm: AppViewModel, d: String, i: Int, e: JsonObject, coun
     }
 }
 
-/** URL input that can also pick one of the message's files (attachment://). */
+/**
+ * Where a media URL goes, for the import sheet's "Pour : …" line:
+ * "Image de l'embed 2", "Miniature de la section"…
+ */
+private fun slotLabel(path: String, fallback: String): String {
+    val embed = Regex("/embeds/(\\d+)/").find(path)?.groupValues?.get(1)?.toInt()?.plus(1)
+    return when {
+        embed != null && path.endsWith("/image/url") -> "Image de l'embed $embed"
+        embed != null && path.endsWith("/thumbnail/url") -> "Miniature de l'embed $embed"
+        embed != null && path.endsWith("/author/icon_url") -> "Icône de l'auteur de l'embed $embed"
+        embed != null && path.endsWith("/footer/icon_url") -> "Icône du pied de page de l'embed $embed"
+        path.endsWith("/accessory/media/url") -> "Miniature de la section"
+        Regex("/items/(\\d+)/media/url$").containsMatchIn(path) ->
+            "Média ${Regex("/items/(\\d+)/").find(path)!!.groupValues[1].toInt() + 1} de la galerie"
+        else -> fallback
+    }
+}
+
+/**
+ * URL input of an image (embed image / thumbnail / icons, V2 thumbnails and
+ * gallery items). Its import button opens the same import sheet as the
+ * writing tools, for this slot: import new files or use one of the message.
+ */
 @Composable
 fun MediaUrlField(vm: AppViewModel, path: String, value: String?, label: String, data: JsonObject) {
-    val names = (data.arr("_files") + data.arr("attachments")).mapNotNull { it.str("filename") }
-    var menu by remember { mutableStateOf(false) }
+    val actions = LocalRichActions.current
     val messageIndex = remember(path) { Regex("^/messages/(\\d+)/").find(path)?.groupValues?.get(1)?.toInt() }
     // an embed's main image takes several pictures (Discord's 4-image gallery)
     val multiple = remember(path) { Regex("/embeds/\\d+/image/url$").containsMatchIn(path) }
-    val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null && messageIndex != null) vm.importMedia(messageIndex, listOf(uri), path)
-    }
-    val pickMany = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        if (messageIndex != null) vm.importMedia(messageIndex, uris, path)
-    }
+    // gallery items also take videos
+    val accept = remember(path) { if (Regex("/items/\\d+/media/url$").containsMatchIn(path)) listOf("image/*", "video/*") else listOf("image/*") }
     PathField(
         vm, path, value, label, keyboardType = KeyboardType.Uri, placeholder = "https://… ou attachment://…",
-        trailing = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (messageIndex != null) {
-                    IconAction(
-                        Icons.Rounded.PermMedia, if (multiple) "Importer une ou plusieurs images" else "Importer une image",
-                        { if (multiple) pickMany.launch("image/*") else pickOne.launch("image/*") }, size = 28.dp,
-                    )
-                }
-                if (names.isNotEmpty()) Box {
-                    IconAction(Icons.Rounded.AttachFile, "Utiliser un fichier du message", { menu = true }, size = 28.dp)
-                    DMenu(menu, { menu = false }, title = "Fichiers du message") {
-                        names.forEachIndexed { i, n ->
-                            if (i > 0) MenuDivider()
-                            DMenuItem(n, Icons.Rounded.AttachFile, { menu = false; vm.setText(path, "attachment://$n") })
-                        }
-                    }
-                }
-            }
-        },
+        trailing = if (messageIndex != null && actions != null) ({
+            IconAction(
+                Icons.Rounded.PermMedia, if (multiple) "Importer une ou plusieurs images" else "Importer une image",
+                { actions.openMediaImport(messageIndex, path, MediaSlot(slotLabel(path, label), accept, multiple)) }, size = 28.dp,
+            )
+        }) else null,
     )
     if (multiple && messageIndex != null) {
         Hint("Plusieurs images : Discord les affiche en galerie dans cet embed (4 max).")

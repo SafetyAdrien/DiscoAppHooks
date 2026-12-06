@@ -12,6 +12,7 @@ uniffi::setup_scaffolding!();
 pub mod account;
 pub mod attach;
 pub mod bot;
+pub mod codehl;
 pub mod color;
 pub mod convert;
 pub mod editor;

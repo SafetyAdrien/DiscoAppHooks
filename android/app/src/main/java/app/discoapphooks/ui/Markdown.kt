@@ -152,11 +152,63 @@ private fun InlineText(
         s
     }
     if (annotated.isEmpty()) return
+    // rounded backgrounds (inline code, mentions, timestamps, spoilers), like Discord
+    val backgrounds = remember(annotated) {
+        annotated.getStringAnnotations(BG, 0, annotated.length).map { Triple(it.start, it.end, Color(it.item.toULong())) }
+    }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         annotated, style = style, inlineContent = inline, maxLines = maxLines,
         overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
-        modifier = modifier,
+        onTextLayout = { layout = it },
+        modifier = modifier.then(
+            if (backgrounds.isEmpty()) Modifier
+            else Modifier.drawBehind { layout?.let { l -> drawRoundedBackgrounds(l, backgrounds) } },
+        ),
     )
+}
+
+/** Annotation tag of a rounded background; its item is the colour (`Color.value`). */
+private const val BG = "md-bg"
+
+private inline fun AnnotatedString.Builder.background(color: Color, block: AnnotatedString.Builder.() -> Unit) {
+    val start = length
+    block()
+    if (length > start) addStringAnnotation(BG, color.value.toString(), start, length)
+}
+
+/**
+ * Rounded rectangle behind each line of each range (Compose span backgrounds
+ * are square and as tall as the line).
+ */
+fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRoundedBackgrounds(
+    l: TextLayoutResult,
+    ranges: List<Triple<Int, Int, Color>>,
+    padX: Float = 0f,
+) {
+    val radius = CornerRadius(3.dp.toPx())
+    val text = l.layoutInput.text
+    for ((start, end, color) in ranges) {
+        val e = end.coerceAtMost(text.length)
+        if (e <= start) continue
+        for (line in l.getLineForOffset(start)..l.getLineForOffset(e - 1)) {
+            val ls = maxOf(start, l.getLineStart(line))
+            var le = minOf(e, l.getLineEnd(line))
+            while (le > ls && text[le - 1] == '\n') le--
+            if (le <= ls) continue
+            val left = l.getBoundingBox(ls).left
+            val right = l.getBoundingBox(le - 1).right
+            val top = l.getLineTop(line)
+            val bottom = l.getLineBottom(line)
+            val inset = (bottom - top) * 0.09f
+            drawRoundRect(
+                color,
+                topLeft = androidx.compose.ui.geometry.Offset(minOf(left, right) - padX, top + inset),
+                size = Size(kotlin.math.abs(right - left) + 2 * padX, bottom - top - 2 * inset),
+                cornerRadius = radius,
+            )
+        }
+    }
 }
 
 private fun children(n: JsonObject): List<JsonObject> = n.arr("c")
@@ -170,16 +222,19 @@ private fun AnnotatedString.Builder.appendNodes(nodes: List<JsonObject>, ctx: Md
             "i" -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendNodes(children(n), ctx, inline) }
             "u" -> withStyle(SpanStyle(textDecoration = TextDecoration.Underline)) { appendNodes(children(n), ctx, inline) }
             "s" -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { appendNodes(children(n), ctx, inline) }
-            "code" -> withStyle(
-                SpanStyle(fontFamily = FontFamily.Monospace, background = dc.codeBg, fontSize = 0.85.em),
-            ) { append(" "); append(n.str("v") ?: ""); append(" ") }
+            // monospace, 85 %, a little room on each side, rounded background
+            "code" -> background(dc.codeBg) {
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.85.em)) {
+                    append(" "); append(n.str("v") ?: ""); append(" ")
+                }
+            }
             "spoiler" -> {
                 if (ctx.revealed) {
-                    withStyle(SpanStyle(background = dc.spoilerBg.copy(alpha = 0.35f))) { appendNodes(children(n), ctx, inline) }
+                    background(dc.spoilerBg.copy(alpha = 0.35f)) { appendNodes(children(n), ctx, inline) }
                 } else {
                     withLink(LinkAnnotation.Clickable("spoiler") { ctx.onReveal() }) {
-                        withStyle(SpanStyle(color = Color.Transparent, background = dc.spoilerBg)) {
-                            appendNodes(children(n), ctx, inline)
+                        background(dc.spoilerBg) {
+                            withStyle(SpanStyle(color = Color.Transparent)) { appendNodes(children(n), ctx, inline) }
                         }
                     }
                 }
@@ -192,16 +247,18 @@ private fun AnnotatedString.Builder.appendNodes(nodes: List<JsonObject>, ctx: Md
                 }
             }
             "br" -> append("\n")
-            "time" -> withStyle(SpanStyle(background = dc.timestampBg)) {
-                append(formatDiscordTimestamp(n.long("ts") ?: 0L, n.str("f") ?: "f"))
+            "time" -> background(dc.timestampBg) {
+                append(" "); append(formatDiscordTimestamp(n.long("ts") ?: 0L, n.str("f") ?: "f")); append(" ")
             }
             "mention" -> {
                 // a coloured role mention uses the role colour, like Discord
                 val roleColor = if (n.str("kind") == "role") ctx.guild?.roles?.firstOrNull { it.id == n.str("id") }?.color?.takeIf { it != 0u } else null
                 val fg = roleColor?.let { Color(0xFF000000 or it.toLong()) } ?: dc.mentionText
                 val bg = roleColor?.let { fg.copy(alpha = 0.15f) } ?: dc.mentionBg
-                withStyle(SpanStyle(color = fg, background = bg, fontWeight = FontWeight.Medium)) {
-                    append(mentionLabel(n, ctx.guild))
+                background(bg) {
+                    withStyle(SpanStyle(color = fg, fontWeight = FontWeight.Medium)) {
+                        append(" "); append(mentionLabel(n, ctx.guild)); append(" ")
+                    }
                 }
             }
             "emoji" -> {
@@ -248,6 +305,7 @@ private fun mentionLabel(n: JsonObject, g: uniffi.discohook_core.GuildData?): St
     "browse" -> "☰ Parcourir les salons"
     "customize" -> "☰ Salons et rôles"
     "linked-roles" -> "🔗 Rôles associés"
+    "game" -> "🎮 jeu·${n.str("id")?.takeLast(4)}"
     else -> "@?"
 }
 
@@ -261,9 +319,38 @@ fun formatDiscordTimestamp(seconds: Long, style: String): String {
         "d" -> DateFormat.getDateInstance(DateFormat.SHORT).format(date)
         "D" -> DateFormat.getDateInstance(DateFormat.LONG).format(date)
         "F" -> DateFormat.getDateTimeInstance(DateFormat.FULL, DateFormat.SHORT).format(date)
-        "R" -> DateUtils.getRelativeTimeSpanString(ms, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+        "s" -> DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(date)
+        "S" -> DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(date)
+        "R" -> relativeTime(ms)
         else -> DateFormat.getDateTimeInstance(DateFormat.LONG, DateFormat.SHORT).format(date)
     }
+}
+
+/**
+ * `<t:…:R>` like Discord: "il y a 3 jours", "dans 2 mois"… with its
+ * thresholds (45 s, 45 min, 22 h, 26 days, 11 months), never a date.
+ */
+private fun relativeTime(ms: Long): String {
+    val diff = ms - System.currentTimeMillis()
+    val past = diff < 0
+    val secs = kotlin.math.abs(diff) / 1000.0
+    val mins = secs / 60
+    val hours = mins / 60
+    val days = hours / 24
+    if (android.os.Build.VERSION.SDK_INT >= 24) {
+        val f = android.icu.text.RelativeDateTimeFormatter.getInstance()
+        val dir = if (past) android.icu.text.RelativeDateTimeFormatter.Direction.LAST else android.icu.text.RelativeDateTimeFormatter.Direction.NEXT
+        fun fmt(q: Double, unit: android.icu.text.RelativeDateTimeFormatter.RelativeUnit) = f.format(kotlin.math.max(1.0, kotlin.math.round(q)), dir, unit)
+        return when {
+            secs < 45 -> fmt(secs, android.icu.text.RelativeDateTimeFormatter.RelativeUnit.SECONDS)
+            mins < 45 -> fmt(mins, android.icu.text.RelativeDateTimeFormatter.RelativeUnit.MINUTES)
+            hours < 22 -> fmt(hours, android.icu.text.RelativeDateTimeFormatter.RelativeUnit.HOURS)
+            days < 26 -> fmt(days, android.icu.text.RelativeDateTimeFormatter.RelativeUnit.DAYS)
+            days < 320 -> fmt(days / 30.4, android.icu.text.RelativeDateTimeFormatter.RelativeUnit.MONTHS)
+            else -> fmt(days / 365.25, android.icu.text.RelativeDateTimeFormatter.RelativeUnit.YEARS)
+        }
+    }
+    return DateUtils.getRelativeTimeSpanString(ms, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
 }
 
 @Composable
@@ -286,23 +373,27 @@ private fun BlockNode(n: JsonObject, ctx: MdCtx) {
             children(n), ctx, false,
             style = ctx.style.copy(fontSize = (size.value * 0.8125f).sp, lineHeight = (size.value * 1.1f).sp, color = dc.muted),
         )
-        "pre" -> Box(
-            Modifier
-                .padding(vertical = 4.dp)
-                .fillMaxWidth()
-                .background(dc.codeBg, RoundedCornerShape(4.dp))
-                .border(1.dp, dc.codeBorder, RoundedCornerShape(4.dp))
-                .horizontalScroll(rememberScrollState())
-                .padding(8.dp),
-        ) {
-            Text(
-                n.str("v") ?: "",
-                fontFamily = FontFamily.Monospace,
-                fontSize = (size.value * 0.875f).sp,
-                lineHeight = (size.value * 1.125f).sp,
-                color = dc.text,
-                softWrap = false,
-            )
+        // long lines wrap, like Discord; colours for the language
+        "pre" -> {
+            val code = n.str("v") ?: ""
+            val lang = n.str("lang")
+            val styled = remember(code, lang, dc) { codeBlockText(code, lang, dc) }
+            Box(
+                Modifier
+                    .padding(vertical = 4.dp)
+                    .fillMaxWidth()
+                    .background(dc.codeBg, RoundedCornerShape(4.dp))
+                    .border(1.dp, dc.codeBorder, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    styled,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = (size.value * 0.875f).sp,
+                    lineHeight = (size.value * 1.125f).sp,
+                    color = dc.text,
+                )
+            }
         }
         "quote" -> {
             val bar = dc.interactive.copy(alpha = 0.45f)
@@ -322,10 +413,13 @@ private fun BlockNode(n: JsonObject, ctx: MdCtx) {
                 items.forEachIndexed { i, item ->
                     val nodes = (item as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
                     Row(Modifier.padding(bottom = 2.dp)) {
+                        // disc, circle, then square as lists nest (like Discord); numbers keep counting
+                        val digits = (start + items.size - 1).toString().length
                         Text(
-                            if (ordered) "${start + i}." else if (depth > 1) "◦" else "•",
+                            if (ordered) "${start + i}." else when (depth) { 1 -> "•"; 2 -> "◦"; else -> "▪" },
                             style = ctx.style,
-                            modifier = Modifier.widthIn(min = if (ordered) 24.dp else 16.dp),
+                            textAlign = if (ordered) androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(end = 6.dp).width(if (ordered) (10 + 9 * digits).dp else 14.dp),
                         )
                         Column(Modifier.weight(1f)) { Segments(segments(nodes), ctx) }
                     }
@@ -333,5 +427,48 @@ private fun BlockNode(n: JsonObject, ctx: MdCtx) {
             }
         }
         "p" -> Column(Modifier.padding(bottom = 6.dp)) { Segments(segments(children(n)), ctx) }
+    }
+}
+
+/** Discord's code colours (highlight.js, Solarized). */
+fun codeTokenColor(kind: String, dark: Boolean): Color? = when (kind) {
+    "comment" -> if (dark) Color(0xFF6C7E86) else Color(0xFF93A1A1)
+    "keyword" -> Color(0xFF859900)
+    // diff: a real green, a little dark
+    "addition" -> Color(0xFF2EA043)
+    "string", "number", "literal" -> Color(0xFF2AA198)
+    "title", "section", "tag" -> Color(0xFF268BD2)
+    "attr", "variable", "type" -> Color(0xFFB58900)
+    "meta" -> Color(0xFFCB4B16)
+    "built_in", "deletion" -> Color(0xFFDC322F)
+    else -> null
+}
+
+/** A code block's text with its colours (`ansi`: escape codes turned into colours). */
+private fun codeBlockText(code: String, lang: String?, dc: DColors): AnnotatedString {
+    if (lang.equals("ansi", ignoreCase = true)) {
+        val a = runCatching { uniffi.discohook_core.ansiCode(code) }.getOrNull() ?: return AnnotatedString(code)
+        return buildAnnotatedString {
+            append(a.text)
+            for (sp in a.spans) {
+                addStyle(
+                    SpanStyle(
+                        color = sp.fg?.let { Color(0xFF000000 or it.toLong()) } ?: Color.Unspecified,
+                        background = sp.bg?.let { Color(0xFF000000 or it.toLong()) } ?: Color.Unspecified,
+                        fontWeight = if (sp.bold) FontWeight.Bold else null,
+                        textDecoration = if (sp.underline) TextDecoration.Underline else null,
+                    ),
+                    sp.start.toInt(), sp.end.toInt().coerceAtMost(a.text.length),
+                )
+            }
+        }
+    }
+    val spans = if (lang.isNullOrBlank()) emptyList() else runCatching { uniffi.discohook_core.highlightCode(code, lang) }.getOrDefault(emptyList())
+    return buildAnnotatedString {
+        append(code)
+        for (sp in spans) {
+            val c = codeTokenColor(sp.kind, dc.dark) ?: continue
+            addStyle(SpanStyle(color = c), sp.start.toInt(), sp.end.toInt().coerceAtMost(code.length))
+        }
     }
 }

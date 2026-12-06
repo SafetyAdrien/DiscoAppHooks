@@ -1625,6 +1625,18 @@ pub fn highlight_markdown(text: String, title: bool) -> Vec<markdown::MdSpan> {
     markdown::highlight(&text, if title { Features::Title } else { Features::Full })
 }
 
+/// Colours of a code block (```` ```lang ````), like Discord's highlighting.
+#[uniffi::export]
+pub fn highlight_code(code: String, lang: String) -> Vec<crate::codehl::CodeSpan> {
+    crate::codehl::highlight_code(&code, &lang)
+}
+
+/// An `ansi` code block: its text without escape codes, and its colours.
+#[uniffi::export]
+pub fn ansi_code(code: String) -> crate::codehl::AnsiText {
+    crate::codehl::ansi(&code)
+}
+
 /// Per-file upload check for a server boost tier (0 when unknown).
 #[uniffi::export]
 pub fn check_upload(size: u64, premium_tier: u8, files_in_message: u32) -> crate::attach::UploadCheck {

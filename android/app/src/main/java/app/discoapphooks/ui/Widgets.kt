@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import kotlinx.coroutines.launch
@@ -99,7 +100,22 @@ import uniffi.discohook_core.Severity
 val LocalIssues = staticCompositionLocalOf<Map<String, List<Issue>>> { emptyMap() }
 private val LocalBoxLevel = compositionLocalOf { 0 }
 /** Where a writing field lives, so files / mentions can be placed there. */
-data class RichTarget(val messageIndex: Int, val anchorPath: String)
+data class RichTarget(
+    val messageIndex: Int,
+    val anchorPath: String,
+    /** A media slot (embed image, thumbnail, icon, gallery, file…): files go there. */
+    val media: MediaSlot? = null,
+)
+
+/**
+ * Where the import sheet puts what is imported: [anchorPath] of a
+ * [RichTarget] is then the slot's path. [accept]: MIME patterns.
+ */
+data class MediaSlot(val label: String, val accept: List<String>, val multiple: Boolean)
+
+/** Opens the import sheet for a media slot (same sheet as the writing tools). */
+fun RichActions.openMediaImport(messageIndex: Int, path: String, slot: MediaSlot) =
+    openImport(ActiveField(-1, slot.label, RichTarget(messageIndex, path, slot), { "" }, {}, {}))
 
 /** A writing field, as seen by the import / mention / emoji sheets. */
 class ActiveField(
@@ -829,6 +845,8 @@ fun DField(
     rich: RichTarget? = null,
     /** Message-writing field: shows the media, @ and emoji tools. */
     tools: Boolean = false,
+    /** Only the emoji tool (embed titles: no files, no mentions there). */
+    emojiTool: Boolean = false,
     secret: Boolean = false,
     /** Discord refuses the message without it: "requis" next to the label, counter always shown. */
     required: Boolean = false,
@@ -845,6 +863,11 @@ fun DField(
     var boxHeightPx by remember { mutableIntStateOf(0) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val mdTransform = remember(markdown, dc) { markdown?.let { MarkdownTransformation(it, dc) } }
+    // the text's layout, to draw code blocks, quote bars… behind it
+    var textLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    // the field's box and the text's box (on screen): code blocks go edge to edge
+    var fieldBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var textBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     LaunchedEffect(value) {
         if (value != tfv.text) tfv = TextFieldValue(value, TextRange(value.length))
@@ -917,7 +940,9 @@ fun DField(
                 .bringIntoViewRequester(bringField),
             singleLine = singleLine,
             minLines = minLines,
-            maxLines = if (singleLine) 1 else 30,
+            // grows with its text (no inner scrolling: the page scrolls, and what is
+            // drawn behind the text — code blocks, quotes — stays aligned)
+            maxLines = if (singleLine) 1 else Int.MAX_VALUE,
             keyboardOptions = KeyboardOptions(
                 keyboardType = keyboardType,
                 imeAction = if (onDone != null) androidx.compose.ui.text.input.ImeAction.Done else androidx.compose.ui.text.input.ImeAction.Default,
@@ -929,20 +954,23 @@ fun DField(
                 fontSize = if (monospace) 13.sp else 16.sp,
             ),
             cursorBrush = SolidColor(dc.brand),
+            onTextLayout = { textLayout = it },
             visualTransformation = when {
                 secret -> androidx.compose.ui.text.input.PasswordVisualTransformation()
                 mdTransform != null -> mdTransform
                 else -> androidx.compose.ui.text.input.VisualTransformation.None
             },
             decorationBox = { inner ->
-                val showTools = tools && rich != null && richActions != null
+                val showTools = (tools || emojiTool) && rich != null && richActions != null
                 val toolsLeft = LocalToolsLeft.current
                 // Writing tools: top-right of the field (top-left for left-handed
                 // users), on the text's first line, never on a line of their own.
                 val toolsRow: @Composable () -> Unit = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        InputTool(Icons.Rounded.PermMedia, "Importer un fichier ou un média") { richActions?.openImport(active) }
-                        InputTool(Icons.Rounded.AlternateEmail, "Mentionner") { richActions?.openMentions(active) }
+                        if (tools) {
+                            InputTool(Icons.Rounded.PermMedia, "Importer un fichier ou un média") { richActions?.openImport(active) }
+                            InputTool(Icons.Rounded.AlternateEmail, "Mentionner") { richActions?.openMentions(active) }
+                        }
                         InputTool(Icons.Rounded.EmojiEmotions, "Emoji") { richActions?.openEmojis(active) }
                     }
                 }
@@ -951,6 +979,7 @@ fun DField(
                         .fillMaxWidth()
                         .then(if (resizable && resizedTo > 0f) Modifier.heightIn(min = resizedTo.dp) else Modifier)
                         .onSizeChanged { boxHeightPx = it.height }
+                        .then(if (mdTransform != null) Modifier.onGloballyPositioned { fieldBounds = it.boundsInRoot() } else Modifier)
                         .fieldOutline(isErr || over, Shapes.md)
                         .clip(Shapes.md)
                         .background(dc.input),
@@ -971,7 +1000,25 @@ fun DField(
                             leading(); Spacer(Modifier.width(8.dp))
                         }
                         // text: top left, its first line level with the tools
-                        Box(Modifier.weight(1f).padding(top = if (showTools) 6.dp else 0.dp), contentAlignment = Alignment.TopStart) {
+                        Box(
+                            Modifier.weight(1f).padding(top = if (showTools) 6.dp else 0.dp).then(
+                                if (mdTransform == null || secret) Modifier
+                                else Modifier
+                                    .onGloballyPositioned { textBounds = it.boundsInRoot() }
+                                    .drawBehind {
+                                        textLayout?.let {
+                                            val edge = 6.dp.toPx()
+                                            val known = fieldBounds.width > 0f && textBounds.width > 0f
+                                            drawMarkdownDecorations(
+                                                it, mdTransform.decorations, dc,
+                                                blockLeft = if (known) fieldBounds.left - textBounds.left + edge else -7.dp.toPx(),
+                                                blockRight = if (known) fieldBounds.right - textBounds.left - edge else size.width + 4.dp.toPx(),
+                                            )
+                                        }
+                                    },
+                            ),
+                            contentAlignment = Alignment.TopStart,
+                        ) {
                             if (tfv.text.isEmpty() && placeholder != null) {
                                 Text(placeholder, color = dc.muted, fontSize = 16.sp, maxLines = if (singleLine) 1 else 3)
                             }
@@ -1070,10 +1117,12 @@ fun PathField(
     required: Boolean = false,
     markdown: MdLevel? = null,
     resizable: Boolean = false,
+    emojiTool: Boolean = false,
 ) {
     DField(
         rich = Regex("^/messages/(\\d+)/").find(path)?.let { RichTarget(it.groupValues[1].toInt(), path) },
         tools = tools,
+        emojiTool = emojiTool,
         required = required,
         markdown = markdown,
         navPath = path,
@@ -1094,7 +1143,17 @@ fun PathField(
 }
 
 @Composable
-fun DSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subtitle: String? = null, enabled: Boolean = true) {
+fun DSwitch(
+    title: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    /** Before the title. */
+    icon: ImageVector? = null,
+    /** Instead of [subtitle], when it needs more than text. */
+    subtitleContent: (@Composable () -> Unit)? = null,
+) {
     val dc = Dc.c
     Row(
         Modifier
@@ -1104,9 +1163,13 @@ fun DSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subtit
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Icon(icon, null, tint = if (checked) dc.header else dc.interactive, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (enabled) dc.header else dc.muted)
-            if (subtitle != null) Hint(subtitle)
+            if (subtitleContent != null) subtitleContent() else if (subtitle != null) Hint(subtitle)
         }
         Spacer(Modifier.width(12.dp))
         Switch(
