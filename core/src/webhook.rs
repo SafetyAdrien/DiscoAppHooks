@@ -131,31 +131,77 @@ pub(crate) fn safe_content_type(ct: &str) -> &str {
     }
 }
 
-fn build_multipart(payload: &Value, files: &[UploadFile]) -> Result<(String, Vec<u8>)> {
+/// A multipart body, sent as a stream: files are read while the request
+/// goes out, never loaded whole in memory (up to 10 × 100 MB with a
+/// level-3 boost). Its exact length is known up front (`Content-Length`).
+struct Multipart {
+    content_type: String,
+    pieces: Vec<Piece>,
+    len: u64,
+}
+
+enum Piece {
+    Bytes(Vec<u8>),
+    /// A file and the number of its bytes sent (its size when planned).
+    File(String, u64),
+}
+
+fn build_multipart(payload: &Value, files: &[UploadFile]) -> Result<Multipart> {
     let boundary = format!("----DiscoAppHooks{}", random_key(24));
-    let mut body = Vec::new();
-    let mut part = |headers: String, data: &[u8]| {
-        body.extend_from_slice(format!("--{boundary}\r\n{headers}\r\n\r\n").as_bytes());
-        body.extend_from_slice(data);
-        body.extend_from_slice(b"\r\n");
-    };
-    part(
-        "Content-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json".into(),
-        serde_json::to_string(payload)?.as_bytes(),
-    );
+    let mut pieces = vec![];
+    let head = |headers: String| format!("--{boundary}\r\n{headers}\r\n\r\n").into_bytes();
+    let mut json_part = head("Content-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json".into());
+    json_part.extend_from_slice(serde_json::to_string(payload)?.as_bytes());
+    json_part.extend_from_slice(b"\r\n");
+    pieces.push(Piece::Bytes(json_part));
     for f in files {
-        let data = std::fs::read(&f.path).map_err(|e| CoreError::Io(format!("Lecture de {} : {e}", f.filename)))?;
+        let size = std::fs::metadata(&f.path).map_err(|e| CoreError::Io(format!("Lecture de {} : {e}", f.filename)))?.len();
         let name = f.filename.replace(['"', '\r', '\n'], "_");
-        part(
-            format!(
-                "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}",
-                f.field, name, safe_content_type(&f.content_type)
-            ),
-            &data,
-        );
+        pieces.push(Piece::Bytes(head(format!(
+            "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}",
+            f.field, name, safe_content_type(&f.content_type)
+        ))));
+        pieces.push(Piece::File(f.path.clone(), size));
+        pieces.push(Piece::Bytes(b"\r\n".to_vec()));
     }
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    Ok((format!("multipart/form-data; boundary={boundary}"), body))
+    pieces.push(Piece::Bytes(format!("--{boundary}--\r\n").into_bytes()));
+    let len = pieces.iter().map(|p| match p { Piece::Bytes(b) => b.len() as u64, Piece::File(_, n) => *n }).sum();
+    Ok(Multipart { content_type: format!("multipart/form-data; boundary={boundary}"), pieces, len })
+}
+
+impl Multipart {
+    /// A fresh reader over the whole body (one per attempt).
+    fn reader(&self) -> Result<ChainReader> {
+        let mut parts: std::collections::VecDeque<Box<dyn Read + Send>> = Default::default();
+        for p in &self.pieces {
+            parts.push_back(match p {
+                Piece::Bytes(b) => Box::new(std::io::Cursor::new(b.clone())),
+                // exactly the planned size, even if the file changed since
+                Piece::File(path, n) => Box::new(
+                    std::fs::File::open(path).map_err(|e| CoreError::Io(format!("Lecture de {path} : {e}")))?.take(*n),
+                ),
+            });
+        }
+        Ok(ChainReader { parts })
+    }
+}
+
+/// Reads its parts one after the other.
+struct ChainReader {
+    parts: std::collections::VecDeque<Box<dyn Read + Send>>,
+}
+
+impl Read for ChainReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while let Some(r) = self.parts.front_mut() {
+            let n = r.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            self.parts.pop_front();
+        }
+        Ok(0)
+    }
 }
 
 fn request(method: &str, url: &str, body: Body) -> Result<Value> {
@@ -177,7 +223,10 @@ pub(crate) fn request_auth(method: &str, url: &str, body: Body, auth: Option<&st
         let res = match (&body, &multipart) {
             (Body::None, _) => req.call(),
             (Body::Json(v), _) => req.set("Content-Type", "application/json").send_string(&serde_json::to_string(v)?),
-            (Body::Multipart(..), Some((ct, bytes))) => req.set("Content-Type", ct).send_bytes(bytes),
+            (Body::Multipart(..), Some(mp)) => req
+                .set("Content-Type", &mp.content_type)
+                .set("Content-Length", &mp.len.to_string())
+                .send(mp.reader()?),
             (Body::Multipart(..), None) => unreachable!(),
             (Body::Form(f), _) => req.set("Content-Type", "application/x-www-form-urlencoded").send_string(f),
         };
@@ -333,15 +382,66 @@ mod tests {
     }
 
     #[test]
+    fn multipart_is_streamed_over_the_network() {
+        use std::io::{BufRead, BufReader, Write};
+        // a local server that reads the request as Discord would
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            let mut chunked = false;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let l = line.to_ascii_lowercase();
+                if let Some(v) = l.strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                chunked |= l.starts_with("transfer-encoding:");
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0u8; len];
+            r.read_exact(&mut body).unwrap();
+            let mut w = stream;
+            w.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            (len, chunked, body)
+        });
+        let dir = std::env::temp_dir().join(format!("dah-net-{}", random_key(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.bin");
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&p, &data).unwrap();
+        let files = [UploadFile { field: "files[0]".into(), filename: "big.bin".into(), content_type: "application/octet-stream".into(), path: p.to_string_lossy().into() }];
+        let payload = json!({"content":"x"});
+        request("POST", &format!("http://{addr}/upload"), Body::Multipart(&payload, &files)).unwrap();
+        let (len, chunked, body) = server.join().unwrap();
+        assert!(!chunked, "sent with a Content-Length, not chunked");
+        assert_eq!(len, body.len());
+        // the 3 MB file arrived intact, between its headers and the boundary
+        let at = body.windows(data.len().min(64)).position(|w| w == &data[..64]).unwrap();
+        assert_eq!(&body[at..at + data.len()], &data[..]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn multipart_layout() {
         let dir = std::env::temp_dir().join(format!("dah-test-{}", random_key(6)));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("a.txt");
         std::fs::write(&p, b"hello").unwrap();
         let files = [UploadFile { field: "files[0]".into(), filename: "a.txt".into(), content_type: "text/plain".into(), path: p.to_string_lossy().into() }];
-        let (ct, body) = build_multipart(&json!({"content":"x"}), &files).unwrap();
+        let mp = build_multipart(&json!({"content":"x"}), &files).unwrap();
+        let mut body = vec![];
+        mp.reader().unwrap().read_to_end(&mut body).unwrap();
+        // the announced length is the real one
+        assert_eq!(body.len() as u64, mp.len);
         let s = String::from_utf8(body).unwrap();
-        let boundary = ct.split("boundary=").nth(1).unwrap();
+        assert!(s.contains("\r\n\r\nhello\r\n"));
+        let boundary = mp.content_type.split("boundary=").nth(1).unwrap();
         assert!(s.contains("name=\"payload_json\""));
         assert!(s.contains("name=\"files[0]\"; filename=\"a.txt\""));
         assert!(s.ends_with(&format!("--{boundary}--\r\n")));

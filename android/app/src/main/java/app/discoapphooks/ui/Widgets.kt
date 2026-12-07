@@ -865,9 +865,10 @@ fun DField(
     val mdTransform = remember(markdown, dc) { markdown?.let { MarkdownTransformation(it, dc) } }
     // the text's layout, to draw code blocks, quote bars… behind it
     var textLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-    // the field's box and the text's box (on screen): code blocks go edge to edge
-    var fieldBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
-    var textBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    // the field's edges in the text's coordinates: code blocks go edge to
+    // edge. Relative, so it doesn't change (nor redraws) while the page scrolls.
+    val fieldCoords = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    var fieldEdges by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     LaunchedEffect(value) {
         if (value != tfv.text) tfv = TextFieldValue(value, TextRange(value.length))
@@ -979,7 +980,7 @@ fun DField(
                         .fillMaxWidth()
                         .then(if (resizable && resizedTo > 0f) Modifier.heightIn(min = resizedTo.dp) else Modifier)
                         .onSizeChanged { boxHeightPx = it.height }
-                        .then(if (mdTransform != null) Modifier.onGloballyPositioned { fieldBounds = it.boundsInRoot() } else Modifier)
+                        .then(if (mdTransform != null) Modifier.onGloballyPositioned { fieldCoords[0] = it } else Modifier)
                         .fieldOutline(isErr || over, Shapes.md)
                         .clip(Shapes.md)
                         .background(dc.input),
@@ -1004,15 +1005,20 @@ fun DField(
                             Modifier.weight(1f).padding(top = if (showTools) 6.dp else 0.dp).then(
                                 if (mdTransform == null || secret) Modifier
                                 else Modifier
-                                    .onGloballyPositioned { textBounds = it.boundsInRoot() }
+                                    .onGloballyPositioned { text ->
+                                        fieldCoords[0]?.takeIf { it.isAttached }?.let { f ->
+                                            val r = text.localBoundingBoxOf(f, clipBounds = false)
+                                            fieldEdges = r.left to r.right
+                                        }
+                                    }
                                     .drawBehind {
                                         textLayout?.let {
                                             val edge = 6.dp.toPx()
-                                            val known = fieldBounds.width > 0f && textBounds.width > 0f
+                                            val edges = fieldEdges
                                             drawMarkdownDecorations(
                                                 it, mdTransform.decorations, dc,
-                                                blockLeft = if (known) fieldBounds.left - textBounds.left + edge else -7.dp.toPx(),
-                                                blockRight = if (known) fieldBounds.right - textBounds.left - edge else size.width + 4.dp.toPx(),
+                                                blockLeft = edges?.let { e -> e.first + edge } ?: -7.dp.toPx(),
+                                                blockRight = edges?.let { e -> e.second - edge } ?: (size.width + 4.dp.toPx()),
                                             )
                                         }
                                     },

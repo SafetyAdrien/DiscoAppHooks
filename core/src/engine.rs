@@ -480,6 +480,14 @@ impl Engine {
             .unwrap_or_else(example_doc);
         let targets = storage.load_targets();
         let history = History::new(storage.dir())?;
+        // imported files nothing uses any more: removed in the background
+        {
+            let dir = storage.dir().to_path_buf();
+            let current = doc.to_string();
+            std::thread::spawn(move || {
+                crate::attach::clean_attachments(&dir, &current, std::time::Duration::from_secs(3600));
+            });
+        }
         let last_auto_ms = history.latest_ms().unwrap_or(0);
         Ok(Arc::new(Engine {
             inner: Mutex::new(Inner { editor: Editor::new(doc), settings, dirty: false, last_auto_ms }),

@@ -881,8 +881,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val builtinTemplates: List<BackupInfo> by lazy { engine.builtinTemplates() }
     var history by mutableStateOf(listOf<HistoryEntry>()); private set
 
+    /** Read from disk off the main thread (every backup file is opened). */
     fun refreshBackups() {
-        backups = engine.listBackups()
+        viewModelScope.launch { backups = withContext(Dispatchers.IO) { engine.listBackups() } }
     }
 
     /** Runs a library call: errors become a toast, the lists refresh. */
@@ -923,8 +924,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── history ─────────────────────────────────────────────────────────
 
+    /** Read from disk off the main thread. */
     fun refreshHistory() {
-        history = engine.history()
+        viewModelScope.launch { history = withContext(Dispatchers.IO) { engine.history() } }
     }
     fun historyNow(label: String) = lib("Point de restauration créé") { historyNow(label) }
     fun restoreHistory(id: String) = edit { restoreHistory(id) }.also { refreshHistory() }

@@ -1,6 +1,19 @@
 {
   "versions": [
     {
+      "version": "beta-0.14.2",
+      "date": "2026-12-07",
+      "title": "Plus rapide et plus léger",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "fix", "text": "Markdown jusqu'à 12 fois plus rapide : un long message (4 000 caractères) s'analyse en 16 ms au lieu de 200 ms, et l'éditeur le colore en 33 ms au lieu de 155 ms. La saisie reste fluide même dans les longs textes, et l'aperçu s'ouvre plus vite." },
+        { "kind": "fix", "text": "Un texte piégé ne peut plus figer l'app : celui qui demandait 5 secondes au markdown est traité en 40 ms." },
+        { "kind": "fix", "text": "Envoi des fichiers en flux : les pièces jointes sont lues pendant l'envoi au lieu d'être chargées entièrement en mémoire. Plus de risque de plantage avec de grosses vidéos (jusqu'à 10 × 100 Mo sur un serveur boosté)." },
+        { "kind": "fix", "text": "Les fichiers importés qui ne servent plus nulle part (ni l'éditeur, ni une sauvegarde, ni l'historique) sont supprimés au démarrage, en arrière-plan : l'app ne grossit plus indéfiniment." },
+        { "kind": "fix", "text": "Défilement de l'éditeur plus fluide, et la liste des sauvegardes comme l'historique sont lus sans bloquer l'écran." }
+      ]
+    },
+    {
       "version": "beta-0.14.1",
       "date": "2026-12-06",
       "title": "Correctif de sécurité",

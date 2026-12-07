@@ -33,8 +33,57 @@ pub enum Features {
     Title,
 }
 
+/// What the rules need to know of the text already parsed: whether we are
+/// at the start of a line / of a block. Kept as a few flags (not the text
+/// itself): copying and re-scanning the whole parsed text at every token
+/// made parsing quadratic (≈0.2 s for 4 000 characters).
+#[derive(Clone, Copy)]
+struct Done {
+    /// Something was parsed already.
+    started: bool,
+    /// It contains a line break.
+    newline: bool,
+    /// Nothing after its last line break (or nothing at all).
+    tail_empty: bool,
+    /// Only spaces after its last line break.
+    tail_blank: bool,
+}
+
+impl Done {
+    const NONE: Done = Done { started: false, newline: false, tail_empty: true, tail_blank: true };
+
+    fn append(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        self.started = true;
+        match s.rfind('\n') {
+            Some(at) => {
+                let t = &s[at + 1..];
+                self.newline = true;
+                self.tail_empty = t.is_empty();
+                self.tail_blank = t.bytes().all(|b| b == b' ');
+            }
+            None => {
+                self.tail_empty = false;
+                self.tail_blank = self.tail_blank && s.bytes().all(|b| b == b' ');
+            }
+        }
+    }
+
+    /// `\n$|^$` on the parsed text.
+    fn at_line_start(&self) -> bool {
+        self.tail_empty
+    }
+
+    /// `^$|\n *$` on the parsed text.
+    fn at_block_start(&self) -> bool {
+        !self.started || (self.newline && self.tail_blank)
+    }
+}
+
 struct State {
-    completed: String,
+    completed: Done,
     in_quote: bool,
     list_depth: u32,
     parse_paragraphs: bool,
@@ -57,14 +106,12 @@ fn group<'a>(c: &fancy_regex::Captures<'a>, i: usize) -> Option<&'a str> {
     c.get(i).map(|m| m.as_str())
 }
 
-re!(AT_LINE_START, r"\n$|^$");
-re!(AT_BLOCK_START, r"^$|\n *$");
 
 // ── block rules ──────────────────────────────────────────────────────────
 
 re!(HEADING, r"^ *(#{1,3})[ \t]+((?!#+)[^\n]+?)#*[ \t]*(?:\n|$)");
 fn heading(src: &str, st: &mut State, f: Features) -> Capture {
-    if !AT_LINE_START.is_match(&st.completed).unwrap_or(false) {
+    if !st.completed.at_line_start() {
         return None;
     }
     let c = caps(&HEADING, src)?;
@@ -74,7 +121,7 @@ fn heading(src: &str, st: &mut State, f: Features) -> Capture {
 
 re!(FOOTING, r"^-# +((?!(-#)+)[^\n]+?) *(?:\n|$)");
 fn footing(src: &str, st: &mut State, f: Features) -> Capture {
-    if !AT_LINE_START.is_match(&st.completed).unwrap_or(false) {
+    if !st.completed.at_line_start() {
         return None;
     }
     let c = caps(&FOOTING, src)?;
@@ -95,7 +142,7 @@ fn code_block(src: &str, _: &mut State, _: Features) -> Capture {
 re!(BLOCK_QUOTE, r"(?s)^(?: *>>> +(.*))|^(?: *>(?!>>) +[^\n]*(?:\n *>(?!>>) +[^\n]*)*\n?)");
 re!(QUOTE_PREFIX, r"(?m)^ *> ?");
 fn block_quote(src: &str, st: &mut State, f: Features) -> Capture {
-    if st.in_quote || !AT_BLOCK_START.is_match(&st.completed).unwrap_or(false) {
+    if st.in_quote || !st.completed.at_block_start() {
         return None;
     }
     let c = caps(&BLOCK_QUOTE, src)?;
@@ -117,7 +164,7 @@ re!(LIST_ITEM, r"(?m)( *)(?:[*-]|\d+\.) +[^\n]*(?:\n(?!\1(?:[*-]|\d+\.) )[^\n]*)
 re!(LIST_BULLET, r"^ *(?:[*-]|\d+\.) +");
 re!(LIST_ITEM_TAIL, r" *\n+$");
 fn list(src: &str, st: &mut State, f: Features) -> Capture {
-    if st.list_depth > 10 || !AT_BLOCK_START.is_match(&st.completed).unwrap_or(false) {
+    if st.list_depth > 10 || !st.completed.at_block_start() {
         return None;
     }
     let c = caps(&LIST, src)?;
@@ -131,7 +178,7 @@ fn list(src: &str, st: &mut State, f: Features) -> Capture {
         .find_iter(&body)
         .filter_map(|m| m.ok().map(|m| m.as_str().to_string()))
         .collect();
-    let completed = st.completed.clone();
+    let completed = st.completed;
     let mut last_was_paragraph = false;
     let mut items = vec![];
     let count = raw_items.len();
@@ -146,7 +193,7 @@ fn list(src: &str, st: &mut State, f: Features) -> Capture {
         let depth = st.list_depth;
         st.list_depth += 1;
         st.parse_paragraphs = is_paragraph;
-        st.completed = completed.clone();
+        st.completed = completed;
         let text = LIST_ITEM_TAIL
             .replace(&content, if is_paragraph { "\n\n" } else { "" })
             .into_owned();
@@ -213,7 +260,7 @@ fn angle_link(src: &str, _: &mut State, _: Features) -> Capture {
 }
 
 re!(AUTO_LINK, r#"^(?:discohook|https?):\/\/[^\s<]+[^\s"',.:;<\]]"#);
-re!(AUTO_LINK_ANYWHERE, r#"(?:discohook|https?):\/\/[^\s<]+[^\s"',.:;<\]]"#);
+re!(LINK_START, r"(?:discohook|https?)://");
 fn auto_link_capture(src: &str) -> Option<String> {
     let m = AUTO_LINK.find(src).ok().flatten()?;
     let mut url = m.as_str().to_string();
@@ -233,7 +280,10 @@ fn auto_link(src: &str, _: &mut State, _: Features) -> Capture {
 
 re!(
     MASKED_LINK,
-    r#"(?s)^\[((?:\[[^\]]*\]|[^\[\]]|\](?=[^\[]*\]))*)\]\(\s*<?((?:\([^)]*\)|[^\s\\]|\\.)*?)>?(?:\s+['"](.*?)['"])?\s*\)"#
+    // The target's pieces can't overlap (a "(…)" group, any other char but
+    // ( ) < > \ and spaces, or an escape): no backtracking there, which
+    // took seconds on texts like "[a](" repeated.
+    r#"(?s)^\[((?:\[[^\]]*\]|[^\[\]]|\](?=[^\[]*\]))*)\]\(\s*<?((?:\([^)\s]*\)|[^\s\\()<>]|\\.)*)>?(?:\s+['"](.*?)['"])?\s*\)"#
 );
 re!(INVITE_RESOLVABLE, r"^(https://)?((?:www\.)?(discord(?:app)?\.com/invite)|(discord\.gg))/(.+)");
 fn masked_link(src: &str, st: &mut State, f: Features) -> Capture {
@@ -405,8 +455,14 @@ fn text(src: &str, _: &mut State, _: Features) -> Capture {
         return Some((first_len, json!({"t":"text","v":&src[..first_len]})));
     };
     let mut end = m.end();
-    // Stop before an auto-link that starts inside this run of letters.
-    if let Some(u) = AUTO_LINK_ANYWHERE.find(src).ok().flatten() {
+    // Stop before an auto-link that starts inside this run of letters. Only
+    // the run and the "://" after it are searched (not the whole rest of the
+    // text at every word, which was quadratic).
+    let mut window = (end + 3).min(src.len());
+    while !src.is_char_boundary(window) {
+        window += 1;
+    }
+    if let Some(u) = LINK_START.find(&src[..window]).ok().flatten() {
         if u.start() > 0 && u.start() < end && auto_link_capture(&src[u.start()..]).is_some() {
             end = u.start();
         }
@@ -414,15 +470,29 @@ fn text(src: &str, _: &mut State, _: Features) -> Capture {
     Some((end, json!({"t":"text","v":&src[..end]})))
 }
 
-const FULL_RULES: &[Rule] = &[
-    heading, footing, code_block, inline_code, block_quote, list, paragraph, escape, angle_link, email_link, phone_link,
-    auto_link, masked_link, emphasis, strong, underline, strike, line_break, spoiler, timestamp, global_mention,
-    guild_section, channel_mention, member_mention, role_mention, game_mention, command_mention, custom_emoji, text,
+/// A rule and the characters its match can start with ("" = any).
+///
+/// fancy-regex can't anchor a pattern with lookarounds: when `^…` fails at
+/// the start, it still tries every later position, so each rule cost the
+/// length of the whole remaining text at every token (quadratic). A rule is
+/// only tried where its first character can be.
+type Ruled = (Rule, &'static str);
+
+const LT: &str = "<";
+
+const FULL_RULES: &[Ruled] = &[
+    (heading, " #"), (footing, "-"), (code_block, "`"), (inline_code, "`"), (block_quote, " >"),
+    (list, " -*0123456789"), (paragraph, ""), (escape, "\\"), (angle_link, LT), (email_link, LT), (phone_link, LT),
+    (auto_link, "hd"), (masked_link, "["), (emphasis, "*_"), (strong, "*"), (underline, "_"), (strike, "~"),
+    (line_break, " "), (spoiler, "|"), (timestamp, LT), (global_mention, "@"), (guild_section, LT),
+    (channel_mention, LT), (member_mention, LT), (role_mention, LT), (game_mention, LT), (command_mention, LT),
+    (custom_emoji, LT), (text, ""),
 ];
 
-const TITLE_RULES: &[Rule] = &[
-    inline_code, paragraph, escape, angle_link, email_link, phone_link, auto_link, emphasis, strong, underline, strike, line_break,
-    spoiler, timestamp, channel_mention, custom_emoji, text,
+const TITLE_RULES: &[Ruled] = &[
+    (inline_code, "`"), (paragraph, ""), (escape, "\\"), (angle_link, LT), (email_link, LT), (phone_link, LT),
+    (auto_link, "hd"), (emphasis, "*_"), (strong, "*"), (underline, "_"), (strike, "~"), (line_break, " "),
+    (spoiler, "|"), (timestamp, LT), (channel_mention, LT), (custom_emoji, LT), (text, ""),
 ];
 
 fn parse_inner(content: &str, st: &mut State, f: Features) -> Vec<Value> {
@@ -434,8 +504,12 @@ fn parse_inner(content: &str, st: &mut State, f: Features) -> Vec<Value> {
     let mut source = content;
     while !source.is_empty() {
         let mut matched = false;
-        for rule in rules {
-            let completed = st.completed.clone();
+        let first = source.as_bytes()[0];
+        for (rule, starts) in rules {
+            if !starts.is_empty() && !starts.as_bytes().contains(&first) {
+                continue;
+            }
+            let completed = st.completed;
             if let Some((size, node)) = rule(source, st, f) {
                 // `size` is always on a char boundary: it comes from regex
                 // match ends or full chars.
@@ -444,7 +518,8 @@ fn parse_inner(content: &str, st: &mut State, f: Features) -> Vec<Value> {
                 while !source.is_char_boundary(size) {
                     size += 1;
                 }
-                st.completed = completed + &source[..size];
+                st.completed = completed;
+                st.completed.append(&source[..size]);
                 source = &source[size..];
                 push_merged(&mut nodes, node);
                 matched = true;
@@ -575,7 +650,13 @@ impl Hl<'_> {
     fn inline(&mut self, pos: usize, end: usize) -> usize {
         let src = &self.full[pos..end];
         let full = self.f == Features::Full;
-        if full {
+        // same first-character guard as the parser (see `Ruled`)
+        let b = src.as_bytes().first().copied().unwrap_or(0);
+        if !b"`\\<hd[*_~|@".contains(&b) {
+            return text(src, &mut State { completed: Done::NONE, in_quote: false, list_depth: 0, parse_paragraphs: false }, self.f)
+                .map_or(1, |(n, _)| n);
+        }
+        if full && b == b'`' {
             if let Some(c) = caps(&CODE_BLOCK, src) {
                 let m = c.get(0).unwrap();
                 self.push(pos, pos + m.end(), "pre");
@@ -598,6 +679,7 @@ impl Hl<'_> {
                 return m.end();
             }
         }
+        if b == b'`' {
         if let Some(c) = caps(&INLINE_CODE, src) {
             let (m, ticks) = (c.get(0).unwrap(), c.get(1).unwrap().as_str().len());
             self.push(pos, pos + ticks, "mk");
@@ -605,10 +687,14 @@ impl Hl<'_> {
             self.push(pos + m.end() - ticks, pos + m.end(), "mk");
             return m.end();
         }
+        }
+        if b == b'\\' {
         if let Some(c) = caps(&ESCAPE, src) {
             self.push(pos, pos + 1, "mk");
             return c.get(0).unwrap().end();
         }
+        }
+        if b == b'<' {
         if let Some(c) = caps(&ANGLE_LINK, src) {
             if group(&c, 1).and_then(parse_url).is_some() {
                 let n = c.get(0).unwrap().end();
@@ -626,11 +712,14 @@ impl Hl<'_> {
                 }
             }
         }
+        }
+        if b == b'h' || b == b'd' {
         if let Some(url) = auto_link_capture(src) {
             self.push(pos, pos + url.len(), "link");
             return url.len();
         }
-        if full {
+        }
+        if full && b == b'[' {
             if let Some(c) = caps(&MASKED_LINK, src) {
                 let whole = c.get(0).unwrap();
                 let label = c.get(1).map(|m| m.as_str()).unwrap_or("");
@@ -648,17 +737,21 @@ impl Hl<'_> {
                 }
             }
         }
-        for (re, kind, groups) in [
-            (&*EMPHASIS, "i", &[2usize, 1][..]),
-            (&*STRONG, "b", &[1][..]),
-            (&*UNDERLINE, "u", &[1][..]),
-            (&*STRIKE, "s", &[1][..]),
-            (&*SPOILER, "spoiler", &[1][..]),
+        for (re, kind, groups, starts) in [
+            (&*EMPHASIS, "i", &[2usize, 1][..], &b"*_"[..]),
+            (&*STRONG, "b", &[1][..], &b"*"[..]),
+            (&*UNDERLINE, "u", &[1][..], &b"_"[..]),
+            (&*STRIKE, "s", &[1][..], &b"~"[..]),
+            (&*SPOILER, "spoiler", &[1][..], &b"|"[..]),
         ] {
+            if !starts.contains(&b) {
+                continue;
+            }
             if let Some(n) = self.wrap(re, kind, pos, src, groups) {
                 return n;
             }
         }
+        if b == b'<' {
         if let Some(c) = caps(&TIMESTAMP, src) {
             if group(&c, 1).and_then(|t| t.parse::<i64>().ok()).is_some_and(|t| t.unsigned_abs() <= 8_640_000_000_000) {
                 let n = c.get(0).unwrap().end();
@@ -666,21 +759,26 @@ impl Hl<'_> {
                 return n;
             }
         }
+        }
         let mentions: &[&Regex] = if full {
             &[&GLOBAL_MENTION, &GUILD_SECTION, &CHANNEL_MENTION, &MEMBER_MENTION, &ROLE_MENTION, &GAME_MENTION, &COMMAND_MENTION]
         } else {
             &[&CHANNEL_MENTION]
         };
-        for re in mentions {
-            if let Some(n) = self.whole(re, "mention", pos, src) {
+        if b == b'<' || b == b'@' {
+            for re in mentions {
+                if let Some(n) = self.whole(re, "mention", pos, src) {
+                    return n;
+                }
+            }
+        }
+        if b == b'<' {
+            if let Some(n) = self.whole(&CUSTOM_EMOJI, "emoji", pos, src) {
                 return n;
             }
         }
-        if let Some(n) = self.whole(&CUSTOM_EMOJI, "emoji", pos, src) {
-            return n;
-        }
         // plain text (same run splitting as the parser)
-        text(src, &mut State { completed: String::new(), in_quote: false, list_depth: 0, parse_paragraphs: false }, self.f)
+        text(src, &mut State { completed: Done::NONE, in_quote: false, list_depth: 0, parse_paragraphs: false }, self.f)
             .map_or(1, |(n, _)| n)
     }
 }
@@ -726,7 +824,7 @@ pub fn highlight(content: &str, features: Features) -> Vec<MdSpan> {
 }
 
 pub fn parse(content: &str, features: Features) -> Vec<Value> {
-    let mut st = State { completed: String::new(), in_quote: false, list_depth: 0, parse_paragraphs: false };
+    let mut st = State { completed: Done::NONE, in_quote: false, list_depth: 0, parse_paragraphs: false };
     parse_inner(content.trim(), &mut st, features)
 }
 
@@ -942,4 +1040,5 @@ mod tests {
         assert!(!is_jumbo(&parse("hi 👋", Features::Full)));
     }
 }
+
 

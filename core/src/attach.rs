@@ -255,6 +255,59 @@ pub fn attach_media(doc: &mut Value, message_index: usize, files: &[MediaFile], 
     Ok(take)
 }
 
+/// Imported files nothing uses any more: the copies in
+/// `<data>/attachments/<folder>/` that neither the editor (`current_doc`),
+/// nor a backup / template, nor a history version refers to. Folders made
+/// less than `min_age` ago are left alone (an import in progress). Returns
+/// how many folders were removed. Run at startup (the undo history is empty
+/// then, so nothing can bring a removed file back).
+pub fn clean_attachments(data_dir: &std::path::Path, current_doc: &str, min_age: std::time::Duration) -> u32 {
+    let root = data_dir.join("attachments");
+    let Ok(entries) = std::fs::read_dir(&root) else { return 0 };
+    // folders named in a document ("…/attachments/<folder>/<file>")
+    let mut used = std::collections::HashSet::new();
+    let mut scan = |text: &str| {
+        for (at, m) in text.match_indices("/attachments/") {
+            let folder: String = text[at + m.len()..].chars().take_while(|c| !matches!(c, '/' | '"' | '\\')).collect();
+            if !folder.is_empty() {
+                used.insert(folder);
+            }
+        }
+    };
+    scan(current_doc);
+    for kept in ["backups", "history"] {
+        if let Ok(files) = std::fs::read_dir(data_dir.join(kept)) {
+            for f in files.flatten() {
+                if let Ok(text) = std::fs::read_to_string(f.path()) {
+                    scan(&text);
+                }
+            }
+        }
+    }
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if used.contains(&name) {
+            continue;
+        }
+        let young = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .map_or(true, |age| age < min_age);
+        if young {
+            continue;
+        }
+        let path = e.path();
+        if std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path)).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -327,5 +380,29 @@ mod tests {
         assert_eq!(inner[1]["type"], 13);
         assert_eq!(inner[1]["file"]["url"], "attachment://d.pdf");
         assert_eq!(doc["messages"][1]["data"]["_files"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn unused_imports_are_cleaned() {
+        let dir = std::env::temp_dir().join(format!("dah-clean-{}", crate::util::random_key(6)));
+        let att = dir.join("attachments");
+        for f in ["111", "222", "333", "444"] {
+            std::fs::create_dir_all(att.join(f)).unwrap();
+            std::fs::write(att.join(f).join("a.png"), b"x").unwrap();
+        }
+        let p = |f: &str| att.join(f).join("a.png").to_string_lossy().into_owned();
+        // 111 in the editor, 222 in a backup, 333 in a history version, 444 nowhere
+        let doc = json!({"messages":[{"data":{"_files":[{"path": p("111")}]}}]}).to_string();
+        std::fs::create_dir_all(dir.join("backups")).unwrap();
+        std::fs::write(dir.join("backups/b.json"), json!({"data":{"messages":[{"data":{"_files":[{"path": p("222")}]}}]}}).to_string()).unwrap();
+        std::fs::create_dir_all(dir.join("history")).unwrap();
+        std::fs::write(dir.join("history/h.json"), json!({"messages":[{"data":{"_files":[{"path": p("333")}]}}]}).to_string()).unwrap();
+        // too young: nothing goes
+        assert_eq!(clean_attachments(&dir, &doc, std::time::Duration::from_secs(3600)), 0);
+        assert_eq!(clean_attachments(&dir, &doc, std::time::Duration::ZERO), 1);
+        for (f, kept) in [("111", true), ("222", true), ("333", true), ("444", false)] {
+            assert_eq!(att.join(f).exists(), kept, "{f}");
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 }
