@@ -193,7 +193,7 @@ fun ShareSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 ShareTile("Copier le JSON", Icons.Rounded.DataObject, Modifier.weight(1f)) {
                     clipboard.setText(AnnotatedString(vm.exportJson())); vm.toast("JSON copié")
                 }
-                ShareTile("Enregistrer", Icons.Rounded.SaveAlt, Modifier.weight(1f)) { saveFile.launch("discoapphooks.json") }
+                ShareTile("Enregistrer", Icons.Rounded.SaveAlt, Modifier.weight(1f)) { saveFile.launch("dishooks.json") }
             }
         }
     }

@@ -156,7 +156,7 @@ pub struct MediaFile {
 
 /// Link given to an embed that becomes a gallery without a URL of its own
 /// (Discord only merges the images of embeds sharing the same `url`).
-const GALLERY_URL: &str = "https://github.com/SafetyAdrien/DiscoAppHooks";
+const GALLERY_URL: &str = "https://github.com/SafetyAdrien/Dishooks";
 /// Images in one embed gallery (the parent and up to 3 more), as Discohook.
 const GALLERY_MAX: usize = 4;
 

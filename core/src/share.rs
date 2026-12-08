@@ -244,12 +244,12 @@ mod tests {
     #[test]
     #[ignore = "network: creates a 5-minute link on discohook.app"]
     fn short_link_round_trip() {
-        let doc = json!({"version":"d2","messages":[{"data":{"content":"test DiscoAppHooks (5 min)"}}]});
+        let doc = json!({"version":"d2","messages":[{"data":{"content":"test Dishooks (5 min)"}}]});
         let link = create_short_link(&doc, 300).unwrap();
         assert!(link.url.starts_with("https://discohook.app/?share="), "{}", link.url);
         let id = short_link_id(&link.url).unwrap();
         let back = fetch_short_link(&id).unwrap();
-        assert_eq!(back["messages"][0]["data"]["content"], "test DiscoAppHooks (5 min)");
+        assert_eq!(back["messages"][0]["data"]["content"], "test Dishooks (5 min)");
         println!("{} expire {}", link.url, link.expires_ms);
     }
 

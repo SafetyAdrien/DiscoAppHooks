@@ -52,7 +52,8 @@ class BotPresenceService : Service() {
     }
 
     private fun notification(): android.app.Notification {
-        val nm = getSystemService(NotificationManager::class.java)
+        // the Class overload of getSystemService is API 23+: the app supports Android 5
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, "Bot en ligne", NotificationManager.IMPORTANCE_LOW).apply {
@@ -67,7 +68,7 @@ class BotPresenceService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_ch_text)
             .setContentTitle("$name est en ligne")
-            .setContentText("Connecté à Discord par DiscoAppHooks : il répond à ses boutons et modaux.")
+            .setContentText("Connecté à Discord par Dishooks : il répond à ses boutons et modaux.")
             .setOngoing(true)
             .setContentIntent(open)
             .addAction(0, "Mettre hors ligne", stop)

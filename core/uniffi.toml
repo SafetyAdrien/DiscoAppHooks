@@ -1,0 +1,4 @@
+# Kotlin bindings for Android: the generated cleaner checks the Android
+# version (java.lang.ref.Cleaner only exists from API 33; the app supports 21).
+[bindings.kotlin]
+android = true

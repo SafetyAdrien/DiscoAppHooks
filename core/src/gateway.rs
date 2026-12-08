@@ -328,7 +328,7 @@ fn connect(
                         json!({ "op": 2, "d": {
                             "token": token,
                             "intents": 0,
-                            "properties": { "os": "android", "browser": "DiscoAppHooks", "device": "DiscoAppHooks" },
+                            "properties": { "os": "android", "browser": "Dishooks", "device": "Dishooks" },
                             "presence": presence_json(status),
                         }}),
                     )?,

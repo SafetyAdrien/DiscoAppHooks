@@ -162,7 +162,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun edit(block: Engine.() -> Snapshot): Boolean = try {
         applySnapshot(engine.block())
         true
-    } catch (e: CoreException) {
+    } catch (e: Exception) { // CoreException, or an internal error of the core: a message, never a crash
         toast(e.message ?: "Erreur")
         false
     }
@@ -171,7 +171,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun tryEdit(block: Engine.() -> Snapshot): String? = try {
         applySnapshot(engine.block())
         null
-    } catch (e: CoreException) {
+    } catch (e: Exception) { // CoreException, or an internal error of the core: a message, never a crash
         e.message ?: "Erreur"
     }
 
@@ -226,7 +226,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The document as a .json file in the cache, ready to send to another app. */
     fun exportJsonFile(): java.io.File {
         val dir = java.io.File(getApplication<Application>().cacheDir, "share").apply { mkdirs() }
-        return java.io.File(dir, "discoapphooks.json").apply { writeText(exportJson()) }
+        return java.io.File(dir, "dishooks.json").apply { writeText(exportJson()) }
     }
 
     fun issuesUnder(prefix: String): List<Issue> =
@@ -421,6 +421,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (c.moveToFirst()) c.getString(0)?.let { name = it }
         }
         name = name.replace(Regex("[^\\w.\\-]+"), "_").take(100).ifBlank { "fichier" }
+        // "." and ".." name folders, not files
+        if (name.all { it == '.' }) name = "fichier"
         val mime = cr.getType(uri)
             ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
@@ -783,7 +785,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         lastUpdateCheck = System.currentTimeMillis()
         val info = r.getOrElse { updateMessage = it.message; return false }
         update = info
-        updateMessage = if (info == null) "DiscoAppHooks est à jour." else null
+        updateMessage = if (info == null) "Dishooks est à jour." else null
         if (info == null) return true
         // A release whose APK is still uploading: ask again at the next poll.
         if (info.apkUrl == null && info.pageUrl == null) return false
@@ -829,7 +831,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val info = update ?: return
         val url = info.apkUrl ?: run { info.pageUrl?.let { openUrl(it) }; return }
         if (downloadProgress != null) return
-        val dest = File(updateDir(), "DiscoAppHooks-${info.version}.apk")
+        val dest = File(updateDir(), "Dishooks-${info.version}.apk")
         val part = File(dest.path + ".part")
         viewModelScope.launch {
             downloadProgress = 0f
@@ -852,7 +854,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val apk = downloadedApk ?: return
         val ctx = getApplication<Application>()
         if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
-            toast("Autorise l'installation d'applications pour DiscoAppHooks, puis appuie à nouveau sur Installer")
+            toast("Autorise l'installation d'applications pour Dishooks, puis appuie à nouveau sur Installer")
             ctx.startActivity(
                 Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -889,7 +891,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Runs a library call: errors become a toast, the lists refresh. */
     private fun <T> lib(done: String? = null, block: Engine.() -> T): T? = try {
         engine.block().also { if (done != null) toast(done) }
-    } catch (e: CoreException) {
+    } catch (e: Exception) { // CoreException, or an internal error of the core: a message, never a crash
         toast(e.message ?: "Erreur"); null
     } finally {
         refreshBackups(); refreshHistory()
@@ -916,7 +918,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val n = engine.importBackups(text, kind, name)
         toast(if (n > 1u) "$n éléments importés" else "Importé")
         null
-    } catch (e: CoreException) {
+    } catch (e: Exception) { // CoreException, or an internal error of the core: a message, never a crash
         e.message ?: "Erreur"
     } finally {
         refreshBackups()

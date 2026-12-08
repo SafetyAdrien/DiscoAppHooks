@@ -40,7 +40,7 @@ fun AppFooter(vm: AppViewModel, full: Boolean) {
         if (!full) HorizontalDivider(color = dc.divider, modifier = Modifier.padding(bottom = 10.dp))
         ThingIcon(Icons.Rounded.Webhook, if (full) 56.dp else 44.dp)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("DiscoAppHooks", color = dc.header, fontWeight = FontWeight.ExtraBold, fontSize = if (full) 18.sp else 16.sp)
+            Text("Dishooks", color = dc.header, fontWeight = FontWeight.ExtraBold, fontSize = if (full) 18.sp else 16.sp)
             Spacer(Modifier.width(8.dp))
             Box(
                 Modifier.clip(CircleShape).background(dc.brand.copy(alpha = 0.14f)).padding(horizontal = 8.dp, vertical = 2.dp),

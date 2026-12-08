@@ -104,6 +104,7 @@ val buildRust by tasks.registering(Exec::class) {
     inputs.dir("${root}/core/src")
     inputs.dir("${root}/core/data")
     inputs.file("${root}/core/Cargo.toml")
+    inputs.file("${root}/core/uniffi.toml")
     outputs.dir("src/main/jniLibs")
     outputs.dir("src/main/java/uniffi")
 }

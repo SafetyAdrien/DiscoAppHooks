@@ -42,7 +42,7 @@ private enum class Section(val title: String, val kinds: Set<ChangeKind>) {
 
 private val repo get() = BuildConfig.GITHUB_REPO
 private val sha get() = BuildConfig.GIT_SHA
-private fun owner() = repo.substringBefore('/', "").ifBlank { "DiscoAppHooks" }
+private fun owner() = repo.substringBefore('/', "").ifBlank { "Dishooks" }
 
 /** Short commit-style subject: first clause, lower-cased first letter. */
 private fun subject(text: String): String {
@@ -98,7 +98,7 @@ private fun ReleaseBody(v: ChangelogEntry) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // ── title + badge
         FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(v.title.ifBlank { "DiscoAppHooks ${v.version}" }, style = MaterialTheme.typography.headlineSmall)
+            Text(v.title.ifBlank { "Dishooks ${v.version}" }, style = MaterialTheme.typography.headlineSmall)
             val pre = isPrerelease(v.version)
             val badge = if (pre) Color(0xFFD29922) else Color(0xFF3FB950)
             Box(

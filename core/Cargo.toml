@@ -3,7 +3,7 @@ name = "discohook_core"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-description = "Rust core of DiscoAppHooks: Discord webhook message model, validation, markdown, storage and HTTP"
+description = "Rust core of Dishooks: Discord webhook message model, validation, markdown, storage and HTTP"
 publish = false
 
 [lib]

@@ -417,7 +417,15 @@ fun EmojiField(vm: AppViewModel, path: String, emoji: JsonObject?) {
             { text ->
                 draft = text
                 val t = text.trim()
-                val isEmojiChar = t.isNotEmpty() && t.codePoints().anyMatch { Character.getType(it) == Character.OTHER_SYMBOL.toInt() || Character.getType(it) == Character.SURROGATE.toInt() }
+                // code points walked by hand: String.codePoints() is API 24+ (the app supports Android 5)
+                var isEmojiChar = false
+                var at = 0
+                while (at < t.length) {
+                    val cp = t.codePointAt(at)
+                    val type = Character.getType(cp)
+                    if (type == Character.OTHER_SYMBOL.toInt() || type == Character.SURROGATE.toInt()) { isEmojiChar = true; break }
+                    at += Character.charCount(cp)
+                }
                 if (Regex("^<a?:\\w+:\\d+>$").matches(t) || (isEmojiChar && !t.startsWith("<"))) commit(t)
             },
             "Emoji", placeholder = "😀 ou <:nom:id>", error = issueAt(path),

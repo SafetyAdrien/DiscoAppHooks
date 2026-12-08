@@ -347,14 +347,14 @@ mod tests {
             <entry><id>tag:github.com,2008:Repository/1473469874/beta-0.9</id></entry></feed>"#;
         assert_eq!(parse_atom_latest(xml).as_deref(), Some("beta-0.10"));
         assert_eq!(parse_atom_latest("<feed></feed>"), None);
-        assert_eq!(atom_url("SafetyAdrien/DiscoAppHooks").as_deref(), Some("https://github.com/SafetyAdrien/DiscoAppHooks/releases.atom"));
+        assert_eq!(atom_url("SafetyAdrien/Dishooks").as_deref(), Some("https://github.com/SafetyAdrien/Dishooks/releases.atom"));
         assert_eq!(atom_url("https://example.com/manifest.json"), None);
     }
 
     #[test]
     #[ignore = "network"]
     fn reads_live_atom_feed() {
-        let tag = latest_tag("SafetyAdrien/DiscoAppHooks").unwrap().unwrap();
+        let tag = latest_tag("SafetyAdrien/Dishooks").unwrap().unwrap();
         assert!(tag.starts_with("beta-"), "{tag}");
     }
 

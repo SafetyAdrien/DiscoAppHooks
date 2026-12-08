@@ -378,7 +378,7 @@ private fun GuildIcon(name: String, url: String?) {
  * (discoapphooks://oauth) with a read-only token.
  */
 fun signInWithDiscord(vm: AppViewModel) {
-    // DiscoAppHooks' own Discord application: no bot needed to sign in.
+    // Dishooks' own Discord application: no bot needed to sign in.
     val clientId = app.discoapphooks.BuildConfig.DISCORD_CLIENT_ID
     if (clientId.isBlank()) {
         vm.toast("La connexion Discord n'est pas configurée dans cette version.")

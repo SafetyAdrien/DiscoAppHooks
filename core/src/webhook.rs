@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 pub const API: &str = "https://discord.com/api/v10";
-const USER_AGENT: &str = concat!("DiscoAppHooks/", env!("CARGO_PKG_VERSION"), " (Android)");
+const USER_AGENT: &str = concat!("Dishooks/", env!("CARGO_PKG_VERSION"), " (Android)");
 const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
 
 static WEBHOOK_URL: LazyLock<Regex> = LazyLock::new(|| {
@@ -147,7 +147,7 @@ enum Piece {
 }
 
 fn build_multipart(payload: &Value, files: &[UploadFile]) -> Result<Multipart> {
-    let boundary = format!("----DiscoAppHooks{}", random_key(24));
+    let boundary = format!("----Dishooks{}", random_key(24));
     let mut pieces = vec![];
     let head = |headers: String| format!("--{boundary}\r\n{headers}\r\n\r\n").into_bytes();
     let mut json_part = head("Content-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json".into());

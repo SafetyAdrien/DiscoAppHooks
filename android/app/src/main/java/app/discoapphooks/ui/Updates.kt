@@ -147,7 +147,7 @@ fun AboutGroup(vm: AppViewModel, focusUpdate: Int = 0, viewportPx: () -> Int = {
                 ThingIcon(Icons.Rounded.Webhook, 48.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("DiscoAppHooks", color = dc.header, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                    Text("Dishooks", color = dc.header, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                     Text("Version ${BuildConfig.VERSION_NAME}", color = dc.muted, fontSize = 13.sp)
                 }
             }

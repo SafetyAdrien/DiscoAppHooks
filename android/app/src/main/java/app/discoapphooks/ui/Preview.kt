@@ -149,7 +149,7 @@ fun MessagePreview(
     val data = m.child("data") ?: EmptyObj
     val prev = previous?.child("data")
     val threadName = data.str("thread_name")?.takeIf { it.isNotBlank() }
-    val username = data.str("username")?.takeIf { it.isNotBlank() } ?: fallback?.name ?: "DiscoAppHooks"
+    val username = data.str("username")?.takeIf { it.isNotBlank() } ?: fallback?.name ?: "Dishooks"
     val avatar = data.str("avatar_url")?.takeIf { it.isNotBlank() } ?: fallback?.avatarUrl
     val showHeader = prev == null || threadName != null ||
         prev.str("username") != data.str("username") || prev.str("avatar_url") != data.str("avatar_url")

@@ -1,6 +1,20 @@
 {
   "versions": [
     {
+      "version": "beta-0.15",
+      "date": "2026-12-08",
+      "title": "DiscoAppHooks devient Dishooks",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "change", "text": "L'app s'appelle désormais Dishooks. Rien ne change pour toi : tes brouillons, sauvegardes, profils et connexions sont conservés, et les mises à jour continuent d'arriver au même endroit." },
+        { "kind": "fix", "text": "Android 5 et 6 : la connexion du bot et le champ d'émoji des composants ne font plus planter l'app." },
+        { "kind": "fix", "text": "Sur Android 5, la mémoire du moteur interne est libérée correctement." },
+        { "kind": "fix", "text": "Confidentialité : sur Android 12 et plus, les données de l'app (jetons, webhooks, brouillons) ne partent plus dans la sauvegarde cloud ni lors d'un transfert vers un nouveau téléphone." },
+        { "kind": "fix", "text": "Une erreur interne inattendue affiche maintenant un message au lieu de fermer l'app." },
+        { "kind": "fix", "text": "Un fichier importé avec un nom invalide (par exemple « .. ») est renommé proprement." }
+      ]
+    },
+    {
       "version": "beta-0.14.2",
       "date": "2026-12-07",
       "title": "Plus rapide et plus léger",

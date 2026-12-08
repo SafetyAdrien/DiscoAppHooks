@@ -112,7 +112,7 @@ pub fn bundle(items: &[(BackupInfo, Value)]) -> Value {
             })
         })
         .collect();
-    json!({"app": "DiscoAppHooks", "version": 1, "backups": saves})
+    json!({"app": "Dishooks", "version": 1, "backups": saves})
 }
 
 /// Reads a file from [`bundle`] (or any `{"backups": [{name, messages}]}`)

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "DiscoAppHooks"
+rootProject.name = "Dishooks"
 include(":app")

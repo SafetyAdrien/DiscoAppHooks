@@ -253,7 +253,8 @@ pub fn template(kind: &str) -> Result<Value> {
     })
 }
 
-/// Older example messages forced "DiscoAppHooks" + Discord's default avatar
+/// Older example messages (from when the app was named DiscoAppHooks) forced
+/// "DiscoAppHooks" + Discord's default avatar
 /// as their profile. Without it the preview shows the webhook's profile, or
 /// Wumpus when there is no webhook: drop that exact pair from saved drafts.
 fn drop_example_profile(doc: &mut Value) {
@@ -279,7 +280,7 @@ fn drop_example_profile(doc: &mut Value) {
 pub fn example_doc() -> Value {
     let mut doc = json!({"version":"d2","messages":[
         {"data": {
-            "content": "Bienvenue sur **DiscoAppHooks** 👋\nLe moyen le plus simple de composer des messages Discord *magnifiques* et de les envoyer avec un webhook.\n-# Tout se passe sur ton téléphone : rien n'est envoyé ailleurs que chez Discord.",
+            "content": "Bienvenue sur **Dishooks** 👋\nLe moyen le plus simple de composer des messages Discord *magnifiques* et de les envoyer avec un webhook.\n-# Tout se passe sur ton téléphone : rien n'est envoyé ailleurs que chez Discord.",
             "embeds": [
                 {
                     "title": "Qu'est-ce que c'est ?",
@@ -290,7 +291,7 @@ pub fn example_doc() -> Value {
                         {"name": "Horodatage", "value": "<t:1767225600:R>", "inline": true},
                         {"name": "Mentions", "value": "<@&123456789012345678> @everyone", "inline": true}
                     ],
-                    "footer": {"text": "DiscoAppHooks"},
+                    "footer": {"text": "Dishooks"},
                     "timestamp": "2026-01-01T00:00:00.000Z"
                 },
                 {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes a new version of DiscoAppHooks on GitHub Releases, where the app
+# Publishes a new version of Dishooks on GitHub Releases, where the app
 # looks for updates (android/gradle.properties → discoapphooks.updateSource).
 #
 #   1. Add the new version at the top of core/data/changelog.json
@@ -16,10 +16,10 @@ DRY=0
 VERSION=$(python3 -c "import json;print(json.load(open('$ROOT/core/data/changelog.json'))['versions'][0]['version'])")
 TITLE=$(python3 -c "import json;print(json.load(open('$ROOT/core/data/changelog.json'))['versions'][0].get('title',''))")
 OUT="$ROOT/android/app/build/outputs/apk/release"
-APK="$OUT/DiscoAppHooks-$VERSION.apk"
+APK="$OUT/Dishooks-$VERSION.apk"
 NOTES="$OUT/notes-$VERSION.md"
 
-echo "== DiscoAppHooks $VERSION =="
+echo "== Dishooks $VERSION =="
 if [ $DRY -eq 0 ]; then
   if gh release view "$VERSION" >/dev/null 2>&1; then
     echo "La release $VERSION existe déjà : ajoute une nouvelle version en tête de core/data/changelog.json." >&2
@@ -44,7 +44,7 @@ python3 - "$ROOT/core/data/changelog.json" "$NOTES" "$REPO" "$SHA" <<'EOF2'
 import json, re, sys
 entry = json.load(open(sys.argv[1]))["versions"][0]
 repo, sha = sys.argv[3], sys.argv[4]
-authors = entry.get("authors") or [repo.split("/")[0] if "/" in repo else "DiscoAppHooks"]
+authors = entry.get("authors") or [repo.split("/")[0] if "/" in repo else "Dishooks"]
 by = authors[0]
 user = lambda u: f"[@{u}](https://github.com/{u})"
 def subject(t):
@@ -69,12 +69,12 @@ echo "Notes : $NOTES"
 [ $DRY -eq 1 ] && { echo "(dry run : rien n'a été publié)"; exit 0; }
 
 # 3. Tag + GitHub release
-git -C "$ROOT" tag -a "$VERSION" -m "DiscoAppHooks $VERSION"
+git -C "$ROOT" tag -a "$VERSION" -m "Dishooks $VERSION"
 git -C "$ROOT" push origin "$VERSION"
 # Title like "Beta 0.1" for "beta-0.1"; betas/alphas/rc are pre-releases
 # (the app reads the releases list, so pre-releases are offered too).
 PRETTY=$(python3 -c "import re,sys;v=sys.argv[1];m=re.match(r'(?i)^(alpha|beta|rc)[-_.]?(.*)$',v);print(f'{m.group(1).capitalize()} {m.group(2)}' if m else v)" "$VERSION")
 FLAG=--latest
 echo "$VERSION" | grep -qiE 'alpha|beta|rc|pre' && FLAG=--prerelease
-gh release create "$VERSION" "$APK" --title "DiscoAppHooks $PRETTY" --notes-file "$NOTES" $FLAG
+gh release create "$VERSION" "$APK" --title "Dishooks $PRETTY" --notes-file "$NOTES" $FLAG
 echo "Publié : l'application proposera la mise à jour au prochain lancement."

@@ -1,4 +1,6 @@
-# DiscoAppHooks
+# Dishooks
+
+*Anciennement DiscoAppHooks.*
 
 Application Android native pour composer et envoyer des messages Discord via webhooks. C'est la version mobile de [discohook.app](https://discohook.app), avec le design actuel de Discord (la refonte 2025–2026, commune au desktop et au mobile : squircles, thèmes Light, Ash, Dark et Onyx, barre d'onglets et barre de chat).
 
@@ -53,7 +55,7 @@ Le cœur se teste seul : `cd core && cargo test`.
 
 ### Version, mises à jour et releases
 
-Dépôt : <https://github.com/SafetyAdrien/DiscoAppHooks>. L'app lit ses releases (`discoapphooks.updateSource=SafetyAdrien/DiscoAppHooks` dans `android/gradle.properties`) et propose chaque nouvelle version, y compris les pré-versions.
+Dépôt : <https://github.com/SafetyAdrien/Dishooks>. L'app lit ses releases (`discoapphooks.updateSource=SafetyAdrien/Dishooks` dans `android/gradle.properties`) et propose chaque nouvelle version, y compris les pré-versions.
 
 Publier une version :
 

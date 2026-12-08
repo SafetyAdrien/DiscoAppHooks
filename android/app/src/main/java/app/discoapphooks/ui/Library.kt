@@ -137,7 +137,7 @@ private fun messages(n: UInt) = "$n message${if (n > 1u) "s" else ""}"
 private fun shareJsonFile(ctx: android.content.Context, fileName: String, json: String) {
     runCatching {
         val dir = java.io.File(ctx.cacheDir, "share").apply { mkdirs() }
-        val safe = fileName.replace(Regex("[^\\w\\-]+"), "_").trim('_').ifBlank { "discoapphooks" }.take(60)
+        val safe = fileName.replace(Regex("[^\\w\\-]+"), "_").trim('_').ifBlank { "dishooks" }.take(60)
         val file = java.io.File(dir, "$safe.json").apply { writeText(json) }
         val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
         val send = Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_STREAM, uri)
@@ -722,7 +722,7 @@ private fun ImportSavesDialog(vm: AppViewModel, kind: SaveKind, onDismiss: () ->
         error = vm.importBackups(text, kind, name)
         if (error == null) onDismiss()
     }) {
-        Hint("Un fichier exporté depuis DiscoAppHooks (plusieurs d'un coup, avec leurs icônes et étiquettes), ou un message, un lien Discohook ou du JSON.")
+        Hint("Un fichier exporté depuis Dishooks (plusieurs d'un coup, avec leurs icônes et étiquettes), ou un message, un lien Discohook ou du JSON.")
         ErrorBox(error)
         DButton("Choisir un fichier", { pick.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }, Modifier.fillMaxWidth(), kind = BtnKind.SECONDARY, icon = Icons.Rounded.FileOpen)
         Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {

@@ -1,4 +1,4 @@
-//! DiscoAppHooks core.
+//! Dishooks core (formerly DiscoAppHooks).
 //!
 //! Everything that is not pixels lives here: the message document (Discohook
 //! `d2` format: multiple messages, embeds, Components V2, threads & forum
