@@ -426,7 +426,10 @@ fn validate_component(
                 cx.err(p, "Le texte nécessite Components V2");
             }
         }
-        ct::SECTION => {
+        ct::SECTION | ct::SECTION_V2 => {
+            if t == ct::SECTION_V2 {
+                cx.warn(p, UNRELEASED);
+            }
             let texts = get_arr(c, "components");
             if texts.is_empty() || texts.len() > L::SECTION_TEXTS {
                 cx.err(p, format!("Une section contient de 1 à {} textes", L::SECTION_TEXTS));
@@ -438,19 +441,65 @@ fn validate_component(
                 }
                 validate_component(cx, &cp, child, v2, Some(t), total, text);
             }
-            match c.get("accessory") {
-                Some(acc) => {
-                    *total += 1;
-                    match get_u64(acc, "type") {
-                        Some(ct::BUTTON) => validate_button(cx, &format!("{p}/accessory"), acc),
-                        Some(ct::THUMBNAIL) => validate_media(cx, &format!("{p}/accessory/media"), acc.get("media"), true),
-                        _ => cx.err(format!("{p}/accessory"), "Accessoire invalide (bouton ou miniature)"),
+            if t == ct::SECTION {
+                match c.get("accessory") {
+                    Some(acc) => {
+                        *total += 1;
+                        validate_accessory(cx, &format!("{p}/accessory"), acc, true);
                     }
+                    None => cx.err(format!("{p}/accessory"), "Une section doit avoir un accessoire (bouton ou miniature)"),
                 }
-                None => cx.err(format!("{p}/accessory"), "Une section doit avoir un accessoire (bouton ou miniature)"),
+            } else {
+                // Section V2: an image in front of the text and/or an accessory after it
+                let leading = c.get("leading_accessory").filter(|a| !a.is_null());
+                let trailing = c.get("trailing_accessory").filter(|a| !a.is_null());
+                if leading.is_none() && trailing.is_none() {
+                    cx.err(p, "Une section doit avoir au moins un accessoire");
+                }
+                if let Some(acc) = leading {
+                    *total += 1;
+                    validate_accessory(cx, &format!("{p}/leading_accessory"), acc, false);
+                }
+                if let Some(acc) = trailing {
+                    *total += 1;
+                    validate_accessory(cx, &format!("{p}/trailing_accessory"), acc, true);
+                }
             }
         }
-        ct::THUMBNAIL => validate_media(cx, &format!("{p}/media"), c.get("media"), true),
+        ct::THUMBNAIL => validate_thumbnail(cx, p, c),
+        ct::COLLAPSIBLE => {
+            cx.warn(p, UNRELEASED);
+            if !v2 {
+                cx.err(p, "Le repliable nécessite Components V2");
+            }
+            if matches!(parent, Some(ct::COLLAPSIBLE)) {
+                cx.err(p, "Un repliable ne peut pas être imbriqué");
+            }
+            let items = get_arr(c, "items");
+            if items.is_empty() {
+                cx.err(p, "Un repliable contient au moins un groupe");
+            }
+            for (i, item) in items.iter().enumerate() {
+                let ip = format!("{p}/items/{i}");
+                if get_str(item, "label").map(str::trim).unwrap_or("").is_empty() {
+                    cx.err(format!("{ip}/label"), "Titre du groupe requis");
+                }
+                let children = get_arr(item, "components");
+                if children.is_empty() {
+                    cx.err(&ip, "Groupe vide");
+                }
+                for (j, child) in children.iter().enumerate() {
+                    let cp = format!("{ip}/components/{j}");
+                    if !matches!(
+                        get_u64(child, "type"),
+                        Some(ct::ACTION_ROW | ct::TEXT_DISPLAY | ct::SECTION | ct::SECTION_V2 | ct::MEDIA_GALLERY | ct::SEPARATOR | ct::FILE)
+                    ) {
+                        cx.err(&cp, "Type non autorisé dans un repliable");
+                    }
+                    validate_component(cx, &cp, child, v2, Some(t), total, text);
+                }
+            }
+        }
         ct::MEDIA_GALLERY => {
             let items = get_arr(c, "items");
             if items.is_empty() || items.len() > L::GALLERY_ITEMS {
@@ -492,7 +541,16 @@ fn validate_component(
                 let cp = format!("{p}/components/{i}");
                 if !matches!(
                     get_u64(child, "type"),
-                    Some(ct::ACTION_ROW | ct::TEXT_DISPLAY | ct::SECTION | ct::MEDIA_GALLERY | ct::SEPARATOR | ct::FILE)
+                    Some(
+                        ct::ACTION_ROW
+                            | ct::TEXT_DISPLAY
+                            | ct::SECTION
+                            | ct::SECTION_V2
+                            | ct::COLLAPSIBLE
+                            | ct::MEDIA_GALLERY
+                            | ct::SEPARATOR
+                            | ct::FILE
+                    )
                 ) {
                     cx.err(&cp, "Type non autorisé dans un conteneur");
                 }
@@ -594,6 +652,33 @@ fn validate_select(cx: &mut Ctx, p: &str, s: &Value, t: u64) {
     interactive_warning(cx, p);
 }
 
+/// Warning on the components of Développeur › Expériences.
+const UNRELEASED: &str = "Expérience : Discord n'a pas encore sorti cette fonctionnalité et peut refuser le message";
+
+/// Accessory of a section: a thumbnail, or (after the text only) a button.
+fn validate_accessory(cx: &mut Ctx, p: &str, acc: &Value, allow_button: bool) {
+    match get_u64(acc, "type") {
+        Some(ct::BUTTON) if allow_button => validate_button(cx, p, acc),
+        Some(ct::THUMBNAIL) => validate_thumbnail(cx, p, acc),
+        _ if allow_button => cx.err(p, "Accessoire invalide (bouton ou miniature)"),
+        _ => cx.err(p, "Accessoire invalide (miniature)"),
+    }
+}
+
+/// Thumbnail sizes: 0 large responsive, 1 large, 2 medium responsive, 3 medium, 4 small.
+pub const THUMBNAIL_SIZES: std::ops::RangeInclusive<u64> = 0..=4;
+
+fn validate_thumbnail(cx: &mut Ctx, p: &str, t: &Value) {
+    validate_media(cx, &format!("{p}/media"), t.get("media"), true);
+    cx.max_len(format!("{p}/description"), get_str(t, "description"), L::MEDIA_DESCRIPTION, "Description");
+    if let Some(size) = t.get("size").filter(|s| !s.is_null()) {
+        cx.warn(format!("{p}/size"), UNRELEASED);
+        if !size.as_u64().is_some_and(|s| THUMBNAIL_SIZES.contains(&s)) {
+            cx.err(format!("{p}/size"), "Taille de miniature invalide");
+        }
+    }
+}
+
 fn validate_media(cx: &mut Ctx, p: &str, media: Option<&Value>, allow_attachment: bool) {
     match media.and_then(|m| get_str(m, "url")) {
         Some(u) if is_valid_media_url(u, allow_attachment) => {}
@@ -656,6 +741,39 @@ mod tests {
         assert!(i.iter().any(|i| i.path == "/messages/0/data/content"));
         assert!(i.iter().any(|i| i.message.contains("imbriqué")));
         assert!(i.iter().any(|i| i.path == "/messages/0/data/components/1"));
+    }
+
+    #[test]
+    fn section_v2_thumbnail_sizes_and_collapsibles() {
+        let thumb = |size: u64| json!({"type":11,"media":{"url":"https://x/a.png"},"size":size});
+        let link = json!({"type":2,"style":5,"label":"Voir","url":"https://x"});
+        let ok = json!({"messages":[{"data":{"flags":32768,"components":[
+            {"type":29,"components":[{"type":10,"content":"t"}],"leading_accessory":thumb(4),"trailing_accessory":link},
+            {"type":9,"components":[{"type":10,"content":"t"}],"accessory":thumb(2)},
+            {"type":17,"components":[{"type":24,"items":[
+                {"label":"Groupe","description":"d","expanded":true,"components":[{"type":10,"content":"dedans"}]}
+            ]}]}
+        ]}}]});
+        let i = issues(ok);
+        assert!(i.iter().all(|i| i.severity != Severity::Error), "{i:?}");
+
+        let bad = json!({"messages":[{"data":{"flags":32768,"components":[
+            {"type":29,"components":[{"type":10,"content":"t"}],"leading_accessory":link},
+            {"type":29,"components":[{"type":10,"content":"t"}]},
+            {"type":9,"components":[{"type":10,"content":"t"}],"accessory":thumb(7)},
+            {"type":24,"items":[{"label":"","components":[{"type":17,"components":[{"type":10,"content":"x"}]}]}]}
+        ]}}]});
+        let paths: Vec<_> = issues(bad).into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.path).collect();
+        let c = "/messages/0/data/components";
+        for p in [
+            format!("{c}/0/leading_accessory"), // no button in front of the text
+            format!("{c}/1"),                   // no accessory at all
+            format!("{c}/2/accessory/size"),
+            format!("{c}/3/items/0/label"),
+            format!("{c}/3/items/0/components/0"), // no container in a collapsible
+        ] {
+            assert!(paths.contains(&p), "{p} missing in {paths:?}");
+        }
     }
 
     #[test]

@@ -91,7 +91,7 @@ fun ShareSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     val hasLocalFiles = messages.any { it.child("data")?.arr("_files")?.isNotEmpty() == true }
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
-            runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(vm.exportJson().toByteArray()) } }
+            runCatching { (ctx.contentResolver.openOutputStream(uri) ?: error("Impossible d'écrire ce fichier")).use { it.write(vm.exportJson().toByteArray()) } }
                 .onSuccess { vm.toast("JSON enregistré") }.onFailure { vm.toast("Échec de l'enregistrement : ${it.message}") }
         }
     }

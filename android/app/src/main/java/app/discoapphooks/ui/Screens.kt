@@ -72,7 +72,7 @@ fun shareText(ctx: android.content.Context, text: String, title: String) {
 /** Round theme swatch, like Discord's Appearance settings. */
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onOpenThemes: () -> Unit, onOpenIcon: () -> Unit, jump: Pair<String, Int>? = null) {
+fun SettingsScreen(vm: AppViewModel, onOpenThemes: () -> Unit, onOpenIcon: () -> Unit, onOpenExperiments: () -> Unit, jump: Pair<String, Int>? = null) {
     val dc = Dc.c
     val s = vm.settings
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -132,6 +132,16 @@ fun SettingsScreen(vm: AppViewModel, onOpenThemes: () -> Unit, onOpenIcon: () ->
                         subtitle = "Fichier, mention et emoji au-dessus des champs de texte : à droite par défaut, à gauche pour les gauchers",
                     )
                 }
+            }
+        }
+        item {
+            SettingsGroup("Développeur") {
+                val active = Exp.all.count { (s.experiments[it.id] ?: 0) > 0 }
+                SettingsRow(
+                    "Expériences", icon = Icons.Rounded.Science, onClick = onOpenExperiments,
+                    subtitle = "Fonctionnalités de Discord pas encore sorties",
+                    value = if (active > 0) "$active active${if (active > 1) "s" else ""}" else null,
+                )
             }
         }
         item(key = "about") { AboutGroup(vm, updateFocus) { listState.layoutInfo.viewportSize.height } }

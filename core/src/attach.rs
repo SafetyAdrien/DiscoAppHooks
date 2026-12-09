@@ -120,7 +120,7 @@ pub fn add_file_at(
     // A text inside a section: the anchor item is the section itself.
     if item_tokens.len() >= 4 {
         let parent_ptr = format!("/{}", item_tokens[..item_tokens.len() - 2].join("/"));
-        if data.pointer(&parent_ptr).and_then(|p| get_u64(p, "type")) == Some(ct::SECTION) {
+        if data.pointer(&parent_ptr).and_then(|p| get_u64(p, "type")).is_some_and(ct::is_section) {
             item_tokens.truncate(item_tokens.len() - 2);
         }
     }
@@ -133,7 +133,13 @@ pub fn add_file_at(
     if is_visual(content_type) {
         if let Some(next) = array.get_mut(index + 1) {
             if get_u64(next, "type") == Some(ct::MEDIA_GALLERY) && get_arr(next, "items").len() < 10 {
-                next["items"].as_array_mut().unwrap().push(json!({"media": {"url": url}}));
+                // a hand-edited gallery may lack `items` (or hold something else)
+                if !next["items"].is_array() {
+                    next["items"] = json!([]);
+                }
+                if let Some(items) = next["items"].as_array_mut() {
+                    items.push(json!({"media": {"url": url}}));
+                }
                 return Ok(name);
             }
         }
@@ -380,6 +386,15 @@ mod tests {
         assert_eq!(inner[1]["type"], 13);
         assert_eq!(inner[1]["file"]["url"], "attachment://d.pdf");
         assert_eq!(doc["messages"][1]["data"]["_files"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn hand_edited_gallery_without_items_does_not_crash() {
+        let mut doc = json!({"messages":[{"data":{"flags":32768,"components":[
+            {"type":10,"content":"x"}, {"type":12}
+        ]}}]});
+        add_file_at(&mut doc, 0, "/p", "a.png", "image/png", 3, Some("/messages/0/data/components/0/content")).unwrap();
+        assert_eq!(doc["messages"][0]["data"]["components"][1]["items"][0]["media"]["url"], "attachment://a.png");
     }
 
     #[test]

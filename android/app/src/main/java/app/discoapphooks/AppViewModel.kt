@@ -332,7 +332,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (avatar != null) {
                 mime = ctx.contentResolver.getType(avatar) ?: "image/png"
                 val f = File(ctx.cacheDir, "avatar-upload")
-                ctx.contentResolver.openInputStream(avatar)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
+                (ctx.contentResolver.openInputStream(avatar) ?: error("Impossible de lire ce fichier")).use { input -> f.outputStream().use { input.copyTo(it) } }
                 path = f.absolutePath
             }
             engine.modifyTarget(key, name, path, mime)
@@ -428,7 +428,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ?: "application/octet-stream"
         val dir = File(ctx.filesDir, "attachments/${System.nanoTime()}").apply { mkdirs() }
         val dest = File(dir, name)
-        cr.openInputStream(uri)!!.use { input -> dest.outputStream().use { input.copyTo(it) } }
+        (cr.openInputStream(uri) ?: error("Impossible de lire ce fichier")).use { input -> dest.outputStream().use { input.copyTo(it) } }
         ImportedFile(dest.absolutePath, name, mime, dest.length()) // real size, measured on disk
     }
 
@@ -601,7 +601,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fun copy(uri: Uri?, file: String): Pair<String?, String?> {
             if (uri == null) return null to null
             val f = File(ctx.cacheDir, file)
-            ctx.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
+            (ctx.contentResolver.openInputStream(uri) ?: error("Impossible de lire ce fichier")).use { input -> f.outputStream().use { input.copyTo(it) } }
             return f.absolutePath to (ctx.contentResolver.getType(uri) ?: "image/png")
         }
         io({ u: BotUser -> botUser = u; toast("Profil du bot mis à jour"); onDone() }, onError) {

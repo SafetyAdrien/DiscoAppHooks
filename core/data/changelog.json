@@ -1,6 +1,21 @@
 {
   "versions": [
     {
+      "version": "beta-0.16",
+      "date": "2026-12-09",
+      "title": "Expériences",
+      "authors": ["SafetyAdrien"],
+      "changes": [
+        { "kind": "feature", "text": "Paramètres › Développeur › Expériences : essaie les fonctionnalités annoncées par Discord avant leur sortie, comme dans Vencord. Choisis une variante pour chaque expérience ; « Plus de détails » explique ce que fait chacune." },
+        { "kind": "feature", "text": "Expérience « Sections V2 » : une miniature avant le texte, en plus de l'accessoire après. L'aperçu fait passer le texte sous le bouton, comme Discord." },
+        { "kind": "feature", "text": "Expérience « Tailles des miniatures » : petite, moyenne ou grande, et adaptative en variante 2." },
+        { "kind": "feature", "text": "Expérience « Sections repliables » : en variante 1, chaque section peut devenir repliable (titre, description, dépliée ou non) ; en variante 2, un composant « Repliable » à part réunit plusieurs composants par groupe. Dans l'aperçu, toucher l'en-tête plie ou déplie." },
+        { "kind": "change", "text": "Un message qui utilise une expérience affiche un avertissement : Discord peut le refuser tant qu'il n'a pas sorti la fonctionnalité." },
+        { "kind": "fix", "text": "Importer une image sous un texte suivi d'une galerie modifiée à la main ne fait plus planter l'app." },
+        { "kind": "fix", "text": "Quand Android refuse d'ouvrir un fichier, l'app l'explique clairement au lieu d'afficher une erreur technique." }
+      ]
+    },
+    {
       "version": "beta-0.15",
       "date": "2026-12-08",
       "title": "DiscoAppHooks devient Dishooks",

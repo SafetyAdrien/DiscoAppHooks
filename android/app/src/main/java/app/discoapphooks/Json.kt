@@ -87,6 +87,12 @@ object CT {
     const val FILE = 13
     const val SEPARATOR = 14
     const val CONTAINER = 17
+    /** Foldable groups of components (Bot UI Kit). */
+    const val COLLAPSIBLE = 24
+    /** Section with an image in front of the text and/or an accessory after it (Bot UI Kit). */
+    const val SECTION_V2 = 29
+
+    fun isSection(t: Int?) = t == SECTION || t == SECTION_V2
 
     fun isSelect(t: Int?) = t in listOf(STRING_SELECT, USER_SELECT, ROLE_SELECT, MENTIONABLE_SELECT, CHANNEL_SELECT)
 }

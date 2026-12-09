@@ -7,6 +7,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.layout.positionInParent
 
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.min
 
 import android.os.Build
 import android.text.format.DateUtils
@@ -220,7 +228,7 @@ fun MessagePreview(
                     EmbedList(data.arr("embeds"), resolver, scale)
                     for (row in data.arr("components")) ActionRowPreview(row, scale)
                 } else {
-                    for (c in data.arr("components")) V2Component(c, resolver, scale)
+                    V2Components(data.arr("components"), resolver, scale, gap = 4.dp)
                 }
                 // A public thread started from this message: its bar sits under it
                 val threadOf = (if (!isForum) threadName else null)
@@ -762,6 +770,114 @@ private fun SelectPreview(s: JsonObject, scale: Float) {
     }
 }
 
+/**
+ * Side of a section thumbnail. Discord's sizes (Bot UI Kit): 1 large (85),
+ * 3 medium (64), 4 small (40); the responsive ones (0, and 2) shrink when
+ * the section is narrow. No size: large responsive, Discord's default.
+ */
+private fun thumbnailSide(size: Int?, sectionWidth: Dp): Dp = when (size) {
+    1 -> 85.dp
+    3 -> 64.dp
+    4 -> 40.dp
+    2 -> min(64.dp, sectionWidth * 0.22f)
+    else -> min(85.dp, sectionWidth * 0.3f)
+}
+
+@Composable
+private fun SectionThumbnail(t: JsonObject, resolver: MediaResolver, sectionWidth: Dp) {
+    Spoilerable(t.bool("spoiler") == true, Modifier.size(thumbnailSide(t.int("size"), sectionWidth)).clip(Shapes.sm)) { extra ->
+        AsyncImage(
+            resolver.model(t.child("media")?.str("url")), t.str("description"),
+            contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().then(extra),
+        )
+    }
+}
+
+/**
+ * Texts of a section with [accessory] at their top end: the lines beside it
+ * are shorter and the next ones take the whole width, as in Discord.
+ */
+@Composable
+private fun TextsAroundEnd(texts: List<JsonObject>, style: TextStyle, modifier: Modifier, accessory: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    var box by remember { mutableStateOf(IntSize.Zero) }
+    val tops = remember(texts.size) { mutableStateListOf(*Array(texts.size) { 0 }) }
+    Box(modifier) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            texts.forEachIndexed { i, t ->
+                val left = box.height - tops.getOrElse(i) { 0 }
+                val float = if (box.width > 0 && left > 0) with(density) { DpSize(box.width.toDp() + 12.dp, left.toDp()) } else null
+                Markdown(
+                    t.str("content") ?: "", style = style, allowJumbo = false, floatEnd = float,
+                    modifier = Modifier.onGloballyPositioned { if (i < tops.size) tops[i] = it.positionInParent().y.toInt() },
+                )
+            }
+        }
+        Box(Modifier.align(Alignment.TopEnd).onSizeChanged { box = it }) { accessory() }
+    }
+}
+
+/**
+ * Collapsible (Bot UI Kit): groups separated by lines, each with its title,
+ * description and chevron; tapping the header folds / unfolds it.
+ */
+@Composable
+private fun CollapsiblePreview(c: JsonObject, resolver: MediaResolver, scale: Float) {
+    val dc = Dc.c
+    @Composable fun line() = Box(Modifier.fillMaxWidth().height(1.dp).background(dc.divider))
+    Column(Modifier.fillMaxWidth()) {
+        line()
+        for (item in c.arr("items")) {
+            val initially = item.bool("expanded") == true
+            var open by remember(item.key, initially) { mutableStateOf(initially) }
+            Row(
+                Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        item.str("label").orEmpty(), color = dc.header, fontWeight = FontWeight.SemiBold,
+                        fontSize = (15 * scale).sp, lineHeight = (20 * scale).sp,
+                    )
+                    item.str("description")?.takeIf(String::isNotBlank)?.let {
+                        Text(it, color = dc.headerSecondary, fontSize = (13 * scale).sp, lineHeight = (16 * scale).sp)
+                    }
+                }
+                Icon(
+                    if (open) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
+                    if (open) "Replier" else "Déplier", tint = dc.header, modifier = Modifier.size((22 * scale).dp),
+                )
+            }
+            if (open) {
+                Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V2Components(item.arr("components"), resolver, scale, gap = 8.dp)
+                }
+            }
+            line()
+        }
+    }
+}
+
+/**
+ * Components of a list spaced by [gap]: a collapsible right after another
+ * one joins it (a single line between them, as one block), like Discord.
+ */
+@Composable
+private fun V2Components(list: List<JsonObject>, resolver: MediaResolver, scale: Float, gap: Dp) {
+    list.forEachIndexed { i, c ->
+        val joins = i > 0 && c.int("type") == CT.COLLAPSIBLE && list[i - 1].int("type") == CT.COLLAPSIBLE
+        if (!joins) V2Component(c, resolver, scale)
+        else Box(
+            Modifier.layout { m, k ->
+                // up over the gap and this collapsible's own top line
+                val up = (gap + 1.dp).roundToPx()
+                val p = m.measure(k)
+                layout(p.width, (p.height - up).coerceAtLeast(0)) { p.place(0, -up) }
+            },
+        ) { V2Component(c, resolver, scale) }
+    }
+}
+
 @Composable
 fun V2Component(c: JsonObject, resolver: MediaResolver, scale: Float) {
     val dc = Dc.c
@@ -787,21 +903,41 @@ fun V2Component(c: JsonObject, resolver: MediaResolver, scale: Float) {
             val f = resolver.file(url)
             FileCard(f?.str("filename") ?: url?.removePrefix("attachment://") ?: "fichier", f?.long("size"), c.bool("spoiler") == true)
         }
-        CT.SECTION -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (t in c.arr("components")) Markdown(t.str("content") ?: "", style = text, allowJumbo = false)
-            }
-            val acc = c.child("accessory")
-            when (acc?.int("type")) {
-                CT.THUMBNAIL -> Spoilerable(acc.bool("spoiler") == true, Modifier.size(85.dp).clip(Shapes.sm)) { extra ->
-                    AsyncImage(
-                        resolver.model(acc.child("media")?.str("url")), acc.str("description"),
-                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().then(extra),
-                    )
+        CT.SECTION -> BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val width = maxWidth
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (t in c.arr("components")) Markdown(t.str("content") ?: "", style = text, allowJumbo = false)
                 }
-                CT.BUTTON -> Box(Modifier.align(Alignment.CenterVertically)) { ButtonPreview(acc, scale) }
+                val acc = c.child("accessory")
+                when (acc?.int("type")) {
+                    CT.THUMBNAIL -> SectionThumbnail(acc, resolver, width)
+                    CT.BUTTON -> Box(Modifier.align(Alignment.CenterVertically)) { ButtonPreview(acc, scale) }
+                }
             }
         }
+        CT.SECTION_V2 -> BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // image in front of the text (every line starts after it), accessory after it
+            val width = maxWidth
+            val leading = c.child("leading_accessory")
+            val trailing = c.child("trailing_accessory")
+            val texts = c.arr("components")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (leading != null) SectionThumbnail(leading, resolver, width)
+                when {
+                    trailing?.int("type") == CT.BUTTON ->
+                        // the button floats at the top end: the text goes on below it
+                        TextsAroundEnd(texts, text, Modifier.weight(1f)) { ButtonPreview(trailing, scale) }
+                    else -> {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (t in texts) Markdown(t.str("content") ?: "", style = text, allowJumbo = false)
+                        }
+                        if (trailing != null) SectionThumbnail(trailing, resolver, width)
+                    }
+                }
+            }
+        }
+        CT.COLLAPSIBLE -> CollapsiblePreview(c, resolver, scale)
         CT.CONTAINER -> {
             val accent = c.long("accent_color")?.let { Color(0xFF000000 or it) }
             Spoilerable(
@@ -823,7 +959,7 @@ fun V2Component(c: JsonObject, resolver: MediaResolver, scale: Float) {
                         .padding(start = if (accent != null) 18.dp else 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for (child in c.arr("components")) V2Component(child, resolver, scale)
+                    V2Components(c.arr("components"), resolver, scale, gap = 8.dp)
                 }
             }
         }

@@ -197,7 +197,7 @@ fun issueAt(path: String): Issue? {
  * Parts of a box that have no field of their own: an issue there (too many
  * components, missing accessory…) is the box's own issue.
  */
-private val OWN_PARTS = setOf("data", "data/embeds", "data/components", "components", "options", "answers", "accessory", "items", "media")
+private val OWN_PARTS = setOf("data", "data/embeds", "data/components", "components", "options", "answers", "accessory", "leading_accessory", "trailing_accessory", "items", "media")
 
 /**
  * Severity of the issues *on* the element at [path] (not inside its
@@ -616,7 +616,7 @@ fun boxKeysUnder(el: kotlinx.serialization.json.JsonElement?, listName: String? 
             is kotlinx.serialization.json.JsonObject -> {
                 val k = keyOf(e)
                 val type = e.long("type")
-                val isSectionText = list == "components" && parentT == CT.SECTION.toLong()
+                val isSectionText = list == "components" && (parentT == CT.SECTION.toLong() || parentT == CT.SECTION_V2.toLong())
                 if (k != null && !isSectionText && list != "answers") {
                     out += k
                     when (list) {

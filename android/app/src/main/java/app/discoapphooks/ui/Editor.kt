@@ -329,16 +329,17 @@ fun describePath(path: String): String {
             "embeds" -> { out += "Embed ${(next ?: 0) + 1}"; i++ }
             "fields" -> { out += "Champ ${(next ?: 0) + 1}"; i++ }
             "components" -> { out += "Composant ${(next ?: 0) + 1}"; i++ }
-            "items" -> { out += "Média ${(next ?: 0) + 1}"; i++ }
+            // a collapsible's groups hold components; a gallery's items, media
+            "items" -> { out += (if (parts.getOrNull(i + 2) in setOf("label", "description", "expanded", "components")) "Groupe" else "Média") + " ${(next ?: 0) + 1}"; i++ }
             "options" -> { out += "Option ${(next ?: 0) + 1}"; i++ }
             "data" -> {}
             else -> out += when (p) {
                 "content" -> "Contenu"; "title" -> "Titre"; "description" -> "Description"; "url" -> "URL"
                 "name" -> "Nom"; "value" -> "Valeur"; "footer" -> "Pied de page"; "author" -> "Auteur"
                 "text" -> "Texte"; "username" -> "Nom"; "avatar_url" -> "Avatar"; "label" -> "Libellé"
-                "accessory" -> "Accessoire"; "media" -> "Média"; "thread_name" -> "Titre du post"
+                "accessory", "trailing_accessory" -> "Accessoire"; "leading_accessory" -> "Image avant le texte"; "media" -> "Média"; "thread_name" -> "Titre du post"
                 "reference" -> "Lien du message"; "custom_id" -> "Custom ID"; "image" -> "Image"
-                "thumbnail" -> "Miniature"; "color" -> "Couleur"; "timestamp" -> "Horodatage"
+                "thumbnail" -> "Miniature"; "size" -> "Taille"; "color" -> "Couleur"; "timestamp" -> "Horodatage"
                 "_thread" -> "Nouveau fil"; "thread_id" -> "ID du fil"; "applied_tags" -> "Tags"
                 "poll" -> "Sondage"; "question" -> "Question"; "answers" -> "Réponses"; "_modal" -> "Modal"
                 "_files" -> "Fichiers"; "embeds" -> "Embeds"; "fields" -> "Champs"; "components" -> "Composants"
@@ -1068,7 +1069,7 @@ private fun slotLabel(path: String, fallback: String): String {
         embed != null && path.endsWith("/thumbnail/url") -> "Miniature de l'embed $embed"
         embed != null && path.endsWith("/author/icon_url") -> "Icône de l'auteur de l'embed $embed"
         embed != null && path.endsWith("/footer/icon_url") -> "Icône du pied de page de l'embed $embed"
-        path.endsWith("/accessory/media/url") -> "Miniature de la section"
+        path.endsWith("accessory/media/url") -> "Miniature de la section"
         Regex("/items/(\\d+)/media/url$").containsMatchIn(path) ->
             "Média ${Regex("/items/(\\d+)/").find(path)!!.groupValues[1].toInt() + 1} de la galerie"
         else -> fallback

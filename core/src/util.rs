@@ -24,6 +24,15 @@ pub mod component_type {
     pub const FILE: u64 = 13;
     pub const SEPARATOR: u64 = 14;
     pub const CONTAINER: u64 = 17;
+    /// Foldable list of labelled groups of components (Bot UI Kit, 2026).
+    pub const COLLAPSIBLE: u64 = 24;
+    /// Section with a leading and/or trailing accessory (Bot UI Kit, 2026).
+    pub const SECTION_V2: u64 = 29;
+
+    /// Section of either generation (texts + accessories).
+    pub fn is_section(t: u64) -> bool {
+        t == SECTION || t == SECTION_V2
+    }
 
     pub fn is_select(t: u64) -> bool {
         matches!(t, STRING_SELECT | USER_SELECT | ROLE_SELECT | MENTIONABLE_SELECT | CHANNEL_SELECT)

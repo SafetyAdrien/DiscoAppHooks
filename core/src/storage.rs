@@ -86,6 +86,9 @@ pub struct Settings {
     pub saves_sort: String,
     /// Show the templates shipped with the app.
     pub show_builtin_templates: bool,
+    /// Développeur › Expériences: variant chosen per experiment id
+    /// (absent: not assigned; -1: not eligible; 0: control; 1+: a version).
+    pub experiments: std::collections::HashMap<String, i32>,
 }
 
 impl Default for Settings {
@@ -126,6 +129,7 @@ impl Default for Settings {
             history_on_send: true,
             saves_sort: "recent".into(),
             show_builtin_templates: true,
+            experiments: Default::default(),
         }
     }
 }

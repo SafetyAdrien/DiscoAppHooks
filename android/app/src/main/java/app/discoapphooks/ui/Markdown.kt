@@ -14,6 +14,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -107,6 +112,11 @@ fun Markdown(
     color: Color = Dc.c.text,
     allowJumbo: Boolean = true,
     maxLines: Int = Int.MAX_VALUE,
+    /**
+     * Room kept free at the top end (an accessory floating there): the lines
+     * beside it are shorter, the ones below use the full width, like Discord.
+     */
+    floatEnd: DpSize? = null,
 ) {
     val dc = Dc.c
     val parsed = remember(text, title) { parseMd(text, title) }
@@ -120,15 +130,31 @@ fun Markdown(
         InlineText(parsed.nodes, ctx, false, maxLines = maxLines, modifier = modifier)
         return
     }
-    Column(modifier) { Segments(segs, ctx) }
+    Column(modifier) { Segments(segs, ctx, floatEnd) }
 }
 
 @Composable
-private fun Segments(segs: List<Seg>, ctx: MdCtx) {
-    for (s in segs) {
+private fun Segments(segs: List<Seg>, ctx: MdCtx, floatEnd: DpSize? = null) {
+    if (floatEnd == null) {
+        for (s in segs) {
+            when (s) {
+                is Seg.Inline -> InlineText(s.nodes, ctx, s.trimLead, trimTrail = s.trimTrail)
+                is Seg.Block -> BlockNode(s.node, ctx)
+            }
+        }
+        return
+    }
+    // each block gets what is left of the floating area at its own height
+    val density = LocalDensity.current
+    val tops = remember(segs) { mutableStateListOf(*Array(segs.size) { 0 }) }
+    val floatH = with(density) { floatEnd.height.roundToPx() }
+    segs.forEachIndexed { i, s ->
+        val left = floatH - tops.getOrElse(i) { 0 }
+        val here = if (left > 0) DpSize(floatEnd.width, with(density) { left.toDp() }) else null
+        val at = Modifier.onGloballyPositioned { if (i < tops.size) tops[i] = it.positionInParent().y.toInt() }
         when (s) {
-            is Seg.Inline -> InlineText(s.nodes, ctx, s.trimLead, trimTrail = s.trimTrail)
-            is Seg.Block -> BlockNode(s.node, ctx)
+            is Seg.Inline -> InlineText(s.nodes, ctx, s.trimLead, trimTrail = s.trimTrail, modifier = at, floatEnd = here)
+            is Seg.Block -> Box(at.then(if (here != null) Modifier.padding(end = here.width) else Modifier)) { BlockNode(s.node, ctx) }
         }
     }
 }
@@ -142,6 +168,7 @@ private fun InlineText(
     maxLines: Int = Int.MAX_VALUE,
     modifier: Modifier = Modifier,
     trimTrail: Boolean = false,
+    floatEnd: DpSize? = null,
 ) {
     val inline = remember { mutableMapOf<String, InlineTextContent>() }
     val annotated = remember(nodes, ctx.revealed, ctx.dc, style, ctx.guild) {
@@ -152,6 +179,57 @@ private fun InlineText(
         s
     }
     if (annotated.isEmpty()) return
+    if (floatEnd != null && maxLines == Int.MAX_VALUE) {
+        FloatingText(annotated, inline, style, floatEnd, modifier)
+        return
+    }
+    AnnotatedText(annotated, inline, style, maxLines, modifier)
+}
+
+/**
+ * Text flowing around a box at its top end: laid out at the narrow width,
+ * then split at the first line below the box; the rest rewraps at full width.
+ */
+@Composable
+private fun FloatingText(
+    annotated: AnnotatedString, inline: Map<String, InlineTextContent>, style: TextStyle, floatEnd: DpSize, modifier: Modifier,
+) {
+    BoxWithConstraints(modifier) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val narrowPx = (constraints.maxWidth - with(density) { floatEnd.width.roundToPx() }).coerceAtLeast(1)
+        val floatH = with(density) { floatEnd.height.toPx() }
+        val split = remember(annotated, narrowPx, floatH, style, inline.size) {
+            // emojis and other inline content take their real room
+            val placeholders = annotated.getStringAnnotations(INLINE_CONTENT_TAG, 0, annotated.length)
+                .mapNotNull { a -> inline[a.item]?.let { AnnotatedString.Range(it.placeholder, a.start, a.end) } }
+            val r = measurer.measure(annotated, style, constraints = Constraints(maxWidth = narrowPx), placeholders = placeholders, density = density)
+            (0 until r.lineCount).firstOrNull { r.getLineTop(it) >= floatH - 0.5f }?.let { r.getLineStart(it) }
+        }
+        val narrow = with(density) { narrowPx.toDp() }
+        Column {
+            when {
+                split == null -> AnnotatedText(annotated, inline, style, Int.MAX_VALUE, Modifier.width(narrow))
+                split <= 0 -> AnnotatedText(annotated, inline, style, Int.MAX_VALUE, Modifier.fillMaxWidth())
+                else -> {
+                    var head = annotated.subSequence(0, split)
+                    // the hard line break is the gap between both parts
+                    if (head.text.endsWith("\n")) head = head.subSequence(0, head.length - 1)
+                    AnnotatedText(head, inline, style, Int.MAX_VALUE, Modifier.width(narrow))
+                    AnnotatedText(annotated.subSequence(split, annotated.length), inline, style, Int.MAX_VALUE, Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+/** Compose's tag for [appendInlineContent] ranges. */
+private const val INLINE_CONTENT_TAG = "androidx.compose.foundation.text.inlineContent"
+
+@Composable
+private fun AnnotatedText(
+    annotated: AnnotatedString, inline: Map<String, InlineTextContent>, style: TextStyle, maxLines: Int, modifier: Modifier,
+) {
     // rounded backgrounds (inline code, mentions, timestamps, spoilers), like Discord
     val backgrounds = remember(annotated) {
         annotated.getStringAnnotations(BG, 0, annotated.length).map { Triple(it.start, it.end, Color(it.item.toULong())) }

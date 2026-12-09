@@ -225,6 +225,10 @@ pub fn template(kind: &str) -> Result<Value> {
         "section" => json!({"type": ct::SECTION, "components": [
             {"type": ct::TEXT_DISPLAY, "content": ""}
         ], "accessory": template("thumbnail")?}),
+        "collapsible" => json!({"type": ct::COLLAPSIBLE, "items": [template("collapsible_item")?]}),
+        "collapsible_item" => json!({"label": "", "expanded": false, "components": [
+            {"type": ct::TEXT_DISPLAY, "content": ""}
+        ]}),
         // media start empty: paste a link or import images with the file button
         "thumbnail" => json!({"type": ct::THUMBNAIL, "media": {"url": ""}}),
         "media_gallery" => json!({"type": ct::MEDIA_GALLERY, "items": []}),
@@ -1726,7 +1730,17 @@ pub fn limits() -> Limits {
 #[uniffi::export]
 pub fn count_components(components_json: String) -> u32 {
     fn count(v: &Value) -> u32 {
-        get_arr(v, "components").iter().map(|c| 1 + count(c) + c.get("accessory").map(|_| 1).unwrap_or(0)).sum()
+        get_arr(v, "components")
+            .iter()
+            .map(|c| {
+                let accessories = ["accessory", "leading_accessory", "trailing_accessory"]
+                    .iter()
+                    .filter(|k| c.get(**k).is_some_and(Value::is_object))
+                    .count() as u32;
+                // a collapsible's groups hold components of their own
+                1 + count(c) + accessories + get_arr(c, "items").iter().map(count).sum::<u32>()
+            })
+            .sum()
     }
     serde_json::from_str::<Value>(&components_json)
         .map(|v| match v {
@@ -1942,5 +1956,8 @@ mod tests {
     #[test]
     fn component_count() {
         assert_eq!(count_components(r#"[{"type":17,"components":[{"type":9,"components":[{"type":10}],"accessory":{"type":11}}]}]"#.into()), 4);
+        // section V2 with both accessories (4) + collapsible with two groups (1 + 1 + 2)
+        assert_eq!(count_components(r#"[{"type":29,"components":[{"type":10}],"leading_accessory":{"type":11},"trailing_accessory":{"type":2}},
+            {"type":24,"items":[{"components":[{"type":10}]},{"components":[{"type":10},{"type":14}]}]}]"#.into()), 8);
     }
 }

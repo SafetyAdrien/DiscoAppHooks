@@ -714,7 +714,7 @@ private fun ImportSavesDialog(vm: AppViewModel, kind: SaveKind, onDismiss: () ->
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) runCatching { ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }
+        if (uri != null) runCatching { (ctx.contentResolver.openInputStream(uri) ?: error("Impossible de lire ce fichier")).use { it.readBytes().decodeToString() } }
             .onSuccess { text = it; error = null }.onFailure { error = "Lecture impossible : ${it.message}" }
     }
     val bundle = remember(text) { text.contains("\"backups\"") }

@@ -133,7 +133,9 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     var themesOpen by remember { mutableStateOf(false) }
     // Paramètres › Icône d'App
     var iconOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(settingsOpen) { if (!settingsOpen) { themesOpen = false; iconOpen = false } }
+    // Paramètres › Développeur › Expériences
+    var experimentsOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsOpen) { if (!settingsOpen) { themesOpen = false; iconOpen = false; experimentsOpen = false } }
     // Éditeur › ⋯ › Historique, a page of its own
     var historyOpen by remember { mutableStateOf(false) }
     LaunchedEffect(vm.openProfile) { if (vm.openProfile) { section = Tab.YOU; settingsOpen = false; vm.openProfile = false } }
@@ -150,7 +152,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
     // a jump is used once: reopening the settings later starts at the top
     LaunchedEffect(settingsOpen) { if (!settingsOpen) settingsJump = null }
     val jumpTo = { target: String ->
-        section = Tab.YOU; settingsOpen = true; themesOpen = false; iconOpen = false
+        section = Tab.YOU; settingsOpen = true; themesOpen = false; iconOpen = false; experimentsOpen = false
         settingsJump = target to ((settingsJump?.second ?: 0) + 1)
     }
     val goToAbout = { jumpTo("about") }
@@ -176,6 +178,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
             historyOpen && section == Tab.EDITOR -> historyOpen = false
             themesOpen -> themesOpen = false
             iconOpen -> iconOpen = false
+            experimentsOpen -> experimentsOpen = false
             settingsOpen -> settingsOpen = false
             else -> section = Tab.EDITOR
         }
@@ -204,6 +207,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                         when {
                             themesOpen -> themesOpen = false
                             iconOpen -> iconOpen = false
+                            experimentsOpen -> experimentsOpen = false
                             else -> settingsOpen = false
                         }
                     }) else null,
@@ -211,6 +215,7 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                         section != Tab.YOU -> null
                         themesOpen -> "Thèmes"
                         iconOpen -> "Icône d'App"
+                        experimentsOpen -> "Expériences"
                         else -> null
                     },
                     onMenu = { menu = true },
@@ -224,7 +229,8 @@ private fun MainScreen(vm: AppViewModel, onEditTheme: (String) -> Unit) {
                 when (section) {
                     Tab.YOU -> if (settingsOpen && themesOpen) ThemesScreen(vm, onEditTheme)
                         else if (settingsOpen && iconOpen) AppIconScreen()
-                        else if (settingsOpen) SettingsScreen(vm, onOpenThemes = { themesOpen = true }, onOpenIcon = { iconOpen = true }, jump = settingsJump)
+                        else if (settingsOpen && experimentsOpen) ExperimentsScreen(vm)
+                        else if (settingsOpen) SettingsScreen(vm, onOpenThemes = { themesOpen = true }, onOpenIcon = { iconOpen = true }, onOpenExperiments = { experimentsOpen = true }, jump = settingsJump)
                         else ProfileScreen(vm, onOpenSettings = { settingsOpen = true }, onConnectBot = goToBots, onBackupLoaded = { section = Tab.EDITOR })
                     else -> if (historyOpen) {
                         HistoryScreen(vm, onRestored = { historyOpen = false })

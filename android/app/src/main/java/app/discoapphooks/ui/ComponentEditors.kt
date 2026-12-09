@@ -31,12 +31,15 @@ import androidx.compose.ui.unit.dp
 import app.discoapphooks.*
 import app.discoapphooks.ui.theme.Dc
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 private fun typeInfo(t: Int?): Pair<String, ImageVector> = when (t) {
     CT.CONTAINER -> "Conteneur" to Icons.Rounded.Dashboard
     CT.TEXT_DISPLAY -> "Texte" to Icons.Rounded.TextFields
-    CT.SECTION -> "Section" to Icons.Rounded.ViewAgenda
+    CT.SECTION, CT.SECTION_V2 -> "Section" to Icons.Rounded.ViewAgenda
+    CT.COLLAPSIBLE -> "Repliable" to Icons.Rounded.UnfoldMore
     CT.MEDIA_GALLERY -> "Galerie" to Icons.Rounded.PhotoLibrary
     CT.SEPARATOR -> "Séparateur" to Icons.Rounded.HorizontalRule
     CT.FILE -> "Fichier" to Icons.AutoMirrored.Rounded.InsertDriveFile
@@ -46,7 +49,9 @@ private fun typeInfo(t: Int?): Pair<String, ImageVector> = when (t) {
 
 private fun summary(c: JsonObject): String? = when (c.int("type")) {
     CT.TEXT_DISPLAY -> c.str("content")?.lineSequence()?.firstOrNull()
-    CT.SECTION -> c.arr("components").firstOrNull()?.str("content")?.lineSequence()?.firstOrNull()
+    CT.SECTION, CT.SECTION_V2 -> c.arr("components").firstOrNull()?.str("content")?.lineSequence()?.firstOrNull()
+    CT.COLLAPSIBLE -> c.arr("items").mapNotNull { it.str("label")?.takeIf(String::isNotBlank) }.joinToString(" · ")
+        .ifEmpty { "${c.arr("items").size} groupe(s)" }
     CT.CONTAINER -> "${c.arr("components").size} élément(s)"
     CT.MEDIA_GALLERY -> "${c.arr("items").size} média(s)"
     CT.FILE -> c.child("file")?.str("url")?.removePrefix("attachment://")
@@ -81,18 +86,21 @@ fun ComponentsV2Section(vm: AppViewModel, d: String, data: JsonObject) {
     ComponentList(vm, "$d/components", items, data, parent = null)
 }
 
-private data class ParentContainer(val arrayPath: String, val index: Int)
+/** Where a nested component lives: a container, or a group of a collapsible. */
+private data class ParentContainer(val arrayPath: String, val index: Int, val collapsible: Boolean = false) {
+    val leaveLabel get() = if (collapsible) "Sortir du repliable" else "Sortir du conteneur"
+}
 
 @Composable
 private fun ComponentList(vm: AppViewModel, arrPath: String, items: List<JsonObject>, data: JsonObject, parent: ParentContainer?) {
     ReorderBoxes(items, { it.key }, arrPath, vm) { i, c, handle, dragging ->
         ComponentItem(vm, arrPath, i, c, items, data, parent, handle, dragging)
     }
-    AddComponentMenu(vm, arrPath, inContainer = parent != null)
+    AddComponentMenu(vm, arrPath, inContainer = parent != null, inCollapsible = parent?.collapsible == true)
 }
 
 @Composable
-private fun AddComponentMenu(vm: AppViewModel, arrPath: String, inContainer: Boolean) {
+private fun AddComponentMenu(vm: AppViewModel, arrPath: String, inContainer: Boolean, inCollapsible: Boolean) {
     var open by remember { mutableStateOf(false) }
     Box {
         DButton(
@@ -105,6 +113,8 @@ private fun AddComponentMenu(vm: AppViewModel, arrPath: String, inContainer: Boo
                 if (!inContainer) add(Triple("Conteneur", Icons.Rounded.Dashboard, "container"))
                 add(Triple("Texte", Icons.Rounded.TextFields, "text_display"))
                 add(Triple("Section (texte + accessoire)", Icons.Rounded.ViewAgenda, "section"))
+                // Expériences › Sections repliables, variante 2: a component of its own
+                if (!inCollapsible && vm.variant(Exp.COLLAPSIBLE_SECTIONS) == 2) add(Triple("Repliable", Icons.Rounded.UnfoldMore, "collapsible"))
                 add(Triple("Galerie de médias", Icons.Rounded.PhotoLibrary, "media_gallery"))
                 add(Triple("Séparateur", Icons.Rounded.HorizontalRule, "separator"))
                 add(Triple("Fichier", Icons.AutoMirrored.Rounded.InsertDriveFile, "file"))
@@ -130,10 +140,13 @@ private fun ComponentItem(
         ActionRowEditor(vm, arrPath, i, c, siblings.size, data, parent, handle, dragging)
         return
     }
-    val label = typeInfo(type).first
+    // a collapsible holding a single section shows as that section, folded
+    // (Expériences › Sections repliables, variante 1); variante 2 edits the groups
+    val folded = if (type == CT.COLLAPSIBLE && vm.variant(Exp.COLLAPSIBLE_SECTIONS) != 2) foldedSection(c) else null
+    val label = if (folded != null) "Section" else typeInfo(type).first
     val accent = if (type == CT.CONTAINER) c.long("accent_color")?.let { Color(0xFF000000 or it) } else null
     DBox(
-        c.key, c.named(label), subtitle = summary(c), accent = accent, issuePath = p,
+        c.key, c.named(label), subtitle = summary(folded ?: c), accent = accent, issuePath = p,
         dragHandle = handle, dragging = dragging,
         actions = {
             ItemActions(i, siblings.size, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }, jsonPath = p, jsonTitle = "JSON · $label", renameDefault = label) { dismiss ->
@@ -151,7 +164,21 @@ private fun ComponentItem(
                 DSwitch("Spoiler", c.bool("spoiler") == true, { vm.setBool("$p/spoiler", it) }, subtitle = "Floute tout le conteneur")
                 ComponentList(vm, "$p/components", c.arr("components"), data, ParentContainer(arrPath, i))
             }
-            CT.SECTION -> SectionEditor(vm, p, c, data)
+            CT.SECTION, CT.SECTION_V2 -> {
+                if (vm.variant(Exp.COLLAPSIBLE_SECTIONS) == 1) {
+                    DSwitch("Repliable", false, { vm.setJson(p, foldSection(c).toString()) }, subtitle = "Un titre au-dessus, et la section se plie / se déplie")
+                }
+                SectionEditor(vm, p, c, data)
+            }
+            CT.COLLAPSIBLE -> if (folded != null) {
+                val ip = "$p/items/0"
+                val item = c.arr("items")[0]
+                DSwitch("Repliable", true, { vm.setJson(p, unfoldSection(c, folded).toString()) }, subtitle = "Un titre au-dessus, et la section se plie / se déplie")
+                PathField(vm, "$ip/label", item.str("label"), "Titre", placeholder = "Avatar Decorations")
+                PathField(vm, "$ip/description", item.str("description"), "Description", placeholder = "Facultatif")
+                DSwitch("Déplié par défaut", item.bool("expanded") == true, { vm.setBool("$ip/expanded", it) })
+                SectionEditor(vm, "$ip/components/0", folded, data)
+            } else CollapsibleEditor(vm, arrPath, i, c, data)
             CT.MEDIA_GALLERY -> GalleryEditor(vm, p, c, data)
             CT.SEPARATOR -> {
                 DSwitch("Ligne visible", c.bool("divider") != false, { vm.setBool("$p/divider", it) })
@@ -183,7 +210,7 @@ private fun MoveMenuEntries(
         }
     }
     if (parent != null) {
-        DMenuItem("Sortir du conteneur", Icons.AutoMirrored.Rounded.Logout, {
+        DMenuItem(parent.leaveLabel, Icons.AutoMirrored.Rounded.Logout, {
             dismiss(); vm.relocate("$arrPath/$i", parent.arrayPath, (parent.index + 1).toLong())
         })
     }
@@ -208,21 +235,144 @@ private fun SectionEditor(vm: AppViewModel, p: String, c: JsonObject, data: Json
     if (texts.size < max) {
         DButton("Ajouter un texte", { vm.insertTemplate("$p/components", "text_display") }, icon = Icons.Rounded.Add, kind = BtnKind.GHOST, small = true)
     }
-    val acc = c.child("accessory")
-    SectionTitle("Accessoire")
+    // Section V2 (type 29) when an image comes before the text, classic section (type 9) otherwise
+    val v2 = c.int("type") == CT.SECTION_V2
+    val leading = if (v2) c.child("leading_accessory") else null
+    val trailingKey = if (v2) "trailing_accessory" else "accessory"
+    val trailing = c.child(trailingKey)
+    // Expériences › Sections V2 (a section already in V2 stays editable)
+    if (v2 || vm.variant(Exp.SECTION_V2) >= 1) {
+        SectionTitle("Avant le texte")
+        Segmented(
+            listOf(0 to "Aucun", CT.THUMBNAIL to "Miniature"), if (leading != null) CT.THUMBNAIL else 0, shape = ComponentShape, onSelect =
+            { t -> if ((t == CT.THUMBNAIL) != (leading != null)) vm.setJson(p, sectionWith(c, if (t == CT.THUMBNAIL) template("thumbnail") else null, trailing).toString()) },
+        )
+        if (leading != null) ThumbnailFields(vm, "$p/leading_accessory", leading, data)
+        SectionTitle("Après le texte")
+    } else SectionTitle("Accessoire")
+    val trailingType = trailing?.int("type") ?: 0
     Segmented(
-        listOf(CT.THUMBNAIL to "Miniature", CT.BUTTON to "Bouton"), acc?.int("type"), shape = ComponentShape, onSelect =
-        { t -> if (t != acc?.int("type")) vm.setTemplate("$p/accessory", if (t == CT.THUMBNAIL) "thumbnail" else "button_link") },
+        buildList {
+            if (leading != null) add(0 to "Aucun") // a classic section needs its accessory
+            add(CT.THUMBNAIL to "Miniature"); add(CT.BUTTON to "Bouton")
+        },
+        trailingType, shape = ComponentShape, onSelect = { t ->
+            if (t != trailingType) {
+                val next = when (t) { CT.THUMBNAIL -> template("thumbnail"); CT.BUTTON -> template("button_link"); else -> null }
+                vm.setJson(p, sectionWith(c, leading, next).toString())
+            }
+        },
     )
-    when (acc?.int("type")) {
-        CT.THUMBNAIL -> {
-            MediaUrlField(vm, "$p/accessory/media/url", acc.child("media")?.str("url"), "Image", data)
-            PathField(vm, "$p/accessory/description", acc.str("description"), "Description", placeholder = "Texte alternatif")
-            DSwitch("Spoiler", acc.bool("spoiler") == true, { vm.setBool("$p/accessory/spoiler", it) })
-        }
-        CT.BUTTON -> ButtonFields(vm, "$p/accessory", acc)
-        else -> Hint("Une section doit avoir un accessoire.", color = Dc.c.danger)
+    when (trailing?.int("type")) {
+        CT.THUMBNAIL -> ThumbnailFields(vm, "$p/$trailingKey", trailing, data)
+        CT.BUTTON -> ButtonFields(vm, "$p/$trailingKey", trailing)
+        else -> if (leading == null) Hint("Une section doit avoir un accessoire.", color = Dc.c.danger)
     }
+}
+
+/** The section of a collapsible made of one group holding one section, or null. */
+private fun foldedSection(c: JsonObject): JsonObject? {
+    val item = c.arr("items").singleOrNull() ?: return null
+    return item.arr("components").singleOrNull()?.takeIf { CT.isSection(it.int("type")) }
+}
+
+/** Wraps a section in a one-group collapsible; the box keeps its key and name. */
+private fun foldSection(section: JsonObject): JsonObject {
+    val inner = section.toMutableMap().apply { remove("_key"); remove("_name") }
+    val outer = mutableMapOf<String, JsonElement>(
+        "type" to JsonPrimitive(CT.COLLAPSIBLE),
+        "items" to JsonArray(listOf(JsonObject(mapOf(
+            "label" to JsonPrimitive(""), "expanded" to JsonPrimitive(true), "components" to JsonArray(listOf(JsonObject(inner))),
+        )))),
+    )
+    section["_key"]?.let { outer["_key"] = it }
+    section["_name"]?.let { outer["_name"] = it }
+    return JsonObject(outer)
+}
+
+/** The section back out of its collapsible, with the box's key and name. */
+private fun unfoldSection(collapsible: JsonObject, section: JsonObject): JsonObject {
+    val m = section.toMutableMap()
+    collapsible["_key"]?.let { m["_key"] = it }
+    collapsible["_name"]?.let { m["_name"] = it }
+    return JsonObject(m)
+}
+
+private fun template(kind: String): JsonElement = Lenient.parseToJsonElement(uniffi.discohook_core.templateJson(kind))
+
+/**
+ * The same section with other accessories: type 29 (`leading_accessory` /
+ * `trailing_accessory`) as soon as an image precedes the text, type 9
+ * (`accessory`) otherwise. Texts, name and key are kept.
+ */
+private fun sectionWith(c: JsonObject, leading: JsonElement?, trailing: JsonElement?): JsonObject {
+    val m = c.toMutableMap()
+    m.remove("accessory"); m.remove("leading_accessory"); m.remove("trailing_accessory")
+    if (leading != null) {
+        m["type"] = JsonPrimitive(CT.SECTION_V2)
+        m["leading_accessory"] = leading
+        if (trailing != null) m["trailing_accessory"] = trailing
+    } else {
+        m["type"] = JsonPrimitive(CT.SECTION)
+        if (trailing != null) m["accessory"] = trailing
+    }
+    return JsonObject(m)
+}
+
+/** Discord's thumbnail sizes: 0 large responsive, 1 large, 2 medium responsive, 3 medium, 4 small. */
+private fun thumbnailSize(dim: Int, responsive: Boolean): Long = when (dim) {
+    0 -> 4
+    1 -> if (responsive) 2 else 3
+    else -> if (responsive) 0 else 1
+}
+
+@Composable
+private fun ThumbnailFields(vm: AppViewModel, tp: String, t: JsonObject, data: JsonObject) {
+    MediaUrlField(vm, "$tp/media/url", t.child("media")?.str("url"), "Image", data)
+    PathField(vm, "$tp/description", t.str("description"), "Description", placeholder = "Texte alternatif")
+    // Expériences › Tailles des miniatures: 1 fixed sizes, 2 also responsive
+    // (a size already set stays editable)
+    val sizes = vm.variant(Exp.THUMBNAIL_SIZES)
+    val hasSize = t["size"] != null
+    if (sizes >= 1 || hasSize) {
+        // no size = Discord's default (large, responsive)
+        val (dim, responsive) = when (t.int("size")) { 1 -> 2 to false; 2 -> 1 to true; 3 -> 1 to false; 4 -> 0 to false; else -> 2 to true }
+        val withResponsive = sizes == 2 || (sizes == 0 && hasSize)
+        FieldLabel("Taille")
+        Segmented(
+            listOf(0 to "Petite", 1 to "Moyenne", 2 to "Grande"), if (hasSize) dim else null, shape = ComponentShape, columns = 3,
+            onSelect = { d -> if (!hasSize || d != dim) vm.setNumber("$tp/size", thumbnailSize(d, withResponsive && responsive)) },
+        )
+        if (withResponsive && dim != 0) DSwitch("Adaptative", responsive, { vm.setNumber("$tp/size", thumbnailSize(dim, it)) }, subtitle = "Se réduit quand la place manque")
+    }
+    DSwitch("Spoiler", t.bool("spoiler") == true, { vm.setBool("$tp/spoiler", it) })
+}
+
+@Composable
+private fun CollapsibleEditor(vm: AppViewModel, arrPath: String, i: Int, c: JsonObject, data: JsonObject) {
+    val p = "$arrPath/$i"
+    val items = c.arr("items")
+    items.forEachIndexed { gi, item ->
+        key(item.key) {
+            val ip = "$p/items/$gi"
+            val name = item.str("label")?.takeIf(String::isNotBlank) ?: "Groupe ${gi + 1}"
+            DBox(
+                item.key, name, subtitle = item.str("description"), issuePath = ip,
+                actions = {
+                    ItemActions(
+                        gi, items.size, { a, b -> vm.move("$p/items", a, b) }, { vm.remove(ip) }, { vm.duplicate(ip) },
+                        jsonPath = ip, jsonTitle = "JSON du groupe ${gi + 1}",
+                    )
+                },
+            ) {
+                PathField(vm, "$ip/label", item.str("label"), "Titre", placeholder = "Avatar Decorations")
+                PathField(vm, "$ip/description", item.str("description"), "Description", placeholder = "Facultatif")
+                DSwitch("Déplié par défaut", item.bool("expanded") == true, { vm.setBool("$ip/expanded", it) })
+                ComponentList(vm, "$ip/components", item.arr("components"), data, ParentContainer(arrPath, i, collapsible = true))
+            }
+        }
+    }
+    DButton("Ajouter un groupe", { vm.insertTemplate("$p/items", "collapsible_item") }, icon = Icons.Rounded.Add, kind = BtnKind.GHOST, small = true)
 }
 
 @Composable
@@ -292,7 +442,7 @@ fun ActionRowEditor(
         actions = {
             ItemActions(i, count, { a, b -> vm.move(arrPath, a, b) }, { vm.remove(p) }, { vm.duplicate(p) }, jsonPath = p, jsonTitle = "JSON de la rangée", renameDefault = if (hasSelect) "Menu déroulant" else "Rangée de boutons") { dismiss ->
                 if (parent is ParentContainer) {
-                    DMenuItem("Sortir du conteneur", Icons.AutoMirrored.Rounded.Logout, {
+                    DMenuItem(parent.leaveLabel, Icons.AutoMirrored.Rounded.Logout, {
                         dismiss(); vm.relocate(p, parent.arrayPath, (parent.index + 1).toLong())
                     })
                 }
